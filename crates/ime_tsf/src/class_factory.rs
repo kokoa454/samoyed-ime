@@ -2,12 +2,12 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering::SeqCst;
 
-use windows::core::{BOOL, GUID, implement, Interface, IUnknown, Result as WinResult, Ref};
 use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_POINTER};
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
+use windows::core::{BOOL, GUID, IUnknown, Interface, Ref, Result as WinResult, implement};
 
-use crate::{LIVE_OBJECT_COUNT, SERVER_LOCK_COUNT};
 use crate::text_input_processor::TextService;
+use crate::{LIVE_OBJECT_COUNT, SERVER_LOCK_COUNT};
 
 /// TSFを実装するためのClass Factory
 #[implement(IClassFactory)]
@@ -41,7 +41,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
     /// * punkouter: COM Aggregationで使うIUnknown。
     /// * riid: 要求するインターフェースのGUID。
     /// * ppvobject: COMオブジェクトへのポインタ。
-    /// 
+    ///
     /// 戻り値
     /// * Ok(()): 生成に成功した場合
     /// * Err(CLASS_E_NOAGGREGATION): COM Aggregationがサポートされていない場合
@@ -92,10 +92,10 @@ impl IClassFactory_Impl for ClassFactory_Impl {
     }
 
     /// COMサーバーをロック / アンロックする。
-    /// 
+    ///
     /// 引数
     /// * flock: ロックする場合はTRUE、アンロックする場合はFALSE。
-    /// 
+    ///
     /// 戻り値
     /// * Ok(()): ロック／アンロックに成功した場合
     fn LockServer(&self, flock: BOOL) -> WinResult<()> {

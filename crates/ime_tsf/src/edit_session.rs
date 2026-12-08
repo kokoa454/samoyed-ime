@@ -2,42 +2,46 @@ use std::mem::ManuallyDrop;
 use std::ptr::null;
 use std::sync::{Arc, Mutex};
 
-use windows::core::{implement, BOOL, Ref, Result as WinResult, Interface};
-use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl,
-    ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END, TF_ANCHOR_START, TF_SELECTION,
-};
 use ime_core::{ImeState, InputMode, ModeCommand};
+use windows::Win32::UI::TextServices::{
+    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
+    ITfEditSession, ITfEditSession_Impl, ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END,
+    TF_ANCHOR_START, TF_SELECTION,
+};
+use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement};
 
-use crate::display_attribute::{clear_display_attribute, set_display_attribute, GUID_SAMOYED_DISPLAY_ATTR_INPUT};
 use crate::candidate_ui::CandidateListUi;
 use crate::candidate_window;
-use crate::text_input_processor::SharedState;
+use crate::display_attribute::{
+    GUID_SAMOYED_DISPLAY_ATTR_INPUT, clear_display_attribute, set_display_attribute,
+};
 use crate::logging::log;
-
+use crate::text_input_processor::SharedState;
 
 /// EditSessionで実行する操作
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditAction {
-    InputChar(char), // ローマ字を入力
-    Backspace, // カーソルの直前の文字を削除
-    Delete, // カーソルの直後の文字を削除
-    MoveCursorLeft, // カーソルを左に移動
-    MoveCursorRight, // カーソルを右に移動
-    MoveCursorToHead, // カーソルを先頭に移動
-    MoveCursorToTail, // カーソルを末尾に移動
-    Commit, // 現在のCompositionを確定
-    Clear, // 現在のCompositionを削除
-    CancelDictionaryConversion, // 辞書変換をキャンセルして元の読みへ戻す
+    InputChar(char),                  // ローマ字を入力
+    Backspace,                        // カーソルの直前の文字を削除
+    Delete,                           // カーソルの直後の文字を削除
+    MoveCursorLeft,                   // カーソルを左に移動
+    MoveCursorRight,                  // カーソルを右に移動
+    MoveCursorToHead,                 // カーソルを先頭に移動
+    MoveCursorToTail,                 // カーソルを末尾に移動
+    Commit,                           // 現在のCompositionを確定
+    Clear,                            // 現在のCompositionを削除
+    CancelDictionaryConversion,       // 辞書変換をキャンセルして元の読みへ戻す
     SetOpen(bool, Option<InputMode>), // IMEの開閉状態を変更
-    ApplyModeCommand(ModeCommand), // モードコマンドを適用
-    ConvertComposition(InputMode), // ファンクションキーによるComposition変換
-    InputSpace(bool), // スペースを入力 (is_shift)
-    MoveCandidatePrevious, // 前の変換候補へ移動
-    MoveCandidateNext, // 次の変換候補へ移動
-    StartTemporaryAscii(char), // 一時英字入力を開始
-    MoveDictionarySegmentPrevious, // 前の文節へ移動
-    MoveDictionarySegmentNext,     // 次の文節へ移動
+    ApplyModeCommand(ModeCommand),    // モードコマンドを適用
+    ConvertComposition(InputMode),    // ファンクションキーによるComposition変換
+    InputSpace(bool),                 // スペースを入力 (is_shift)
+    MoveCandidatePrevious,            // 前の変換候補へ移動
+    MoveCandidateNext,                // 次の変換候補へ移動
+    StartTemporaryAscii(char),        // 一時英字入力を開始
+    MoveDictionarySegmentPrevious,    // 前の文節へ移動
+    MoveDictionarySegmentNext,        // 次の文節へ移動
+    MoveDictionaryPathPrevious,       // 前のN-best経路へ切り替え
+    MoveDictionaryPathNext,           // 次のN-best経路へ切り替え
 }
 
 /// Composition終了通知Sink
@@ -48,18 +52,12 @@ pub struct SamoyedIMECompositionSink {
 
 impl SamoyedIMECompositionSink {
     /// コンストラクタ。
-    pub fn new(
-        state: Arc<Mutex<SharedState>>,
-    ) -> Self {
-        Self {
-            state,
-        }
+    pub fn new(state: Arc<Mutex<SharedState>>) -> Self {
+        Self { state }
     }
 }
 
-impl ITfCompositionSink_Impl
-    for SamoyedIMECompositionSink_Impl
-{
+impl ITfCompositionSink_Impl for SamoyedIMECompositionSink_Impl {
     /// Compositionが終了したときに呼ばれる。
     ///
     /// 引数
@@ -98,11 +96,7 @@ pub struct SamoyedIMEEditSession {
 
 impl SamoyedIMEEditSession {
     /// コンストラクタ
-    pub fn new(
-        context: ITfContext,
-        state: Arc<Mutex<SharedState>>,
-        action: EditAction,
-    ) -> Self {
+    pub fn new(context: ITfContext, state: Arc<Mutex<SharedState>>, action: EditAction) -> Self {
         Self {
             context,
             state,
@@ -120,10 +114,7 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
     /// 戻り値
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_FAIL)`: 失敗した場合
-    fn DoEditSession(
-        &self,
-        ec: u32,
-    ) -> WinResult<()> {
+    fn DoEditSession(&self, ec: u32) -> WinResult<()> {
         unsafe {
             match &self.action {
                 // キー入力
@@ -132,17 +123,12 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                     let has_selected_candidate = {
                         let state = self.state.lock().unwrap();
 
-                        state
-                            .ime_state
-                            .get_dictionary_candidate_index()
-                            .is_some()
+                        state.ime_state.get_dictionary_candidate_index().is_some()
                     };
 
                     if has_selected_candidate {
-                        log(
-                            "[SamoyedIME] Candidate selected; \
-                            committing before next character input",
-                        );
+                        log("[SamoyedIME] Candidate selected; \
+                            committing before next character input");
 
                         // EndCompositionによって現在の候補を確定
                         // commit() はComposition内の文字を削除せず、候補UIを終了してIMEの状態をクリア
@@ -150,12 +136,9 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                     }
 
                     // 確定後、次の文字を新しいCompositionに入力
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.input_char(*input);
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.input_char(*input);
+                    })
                 }
 
                 // 一時英字入力を開始
@@ -164,10 +147,7 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                     let has_selected_candidate = {
                         let state = self.state.lock().unwrap();
 
-                        state
-                            .ime_state
-                            .get_dictionary_candidate_index()
-                            .is_some()
+                        state.ime_state.get_dictionary_candidate_index().is_some()
                     };
 
                     if has_selected_candidate {
@@ -178,92 +158,52 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                         self.commit(ec)?;
                     }
 
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.start_temporary_ascii_input(*input);
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.start_temporary_ascii_input(*input);
+                    })
                 }
 
                 // Backspace
-                EditAction::Backspace => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.backspace();
-                        },
-                    )
-                }
+                EditAction::Backspace => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.backspace();
+                }),
 
                 // Delete
-                EditAction::Delete => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.delete();
-                        },
-                    )
-                }
+                EditAction::Delete => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.delete();
+                }),
 
                 // カーソル左移動
-                EditAction::MoveCursorLeft => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_cursor_left();
-                        },
-                    )
-                }
+                EditAction::MoveCursorLeft => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.move_cursor_left();
+                }),
 
                 // カーソル右移動
-                EditAction::MoveCursorRight => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_cursor_right();
-                        },
-                    )
-                }
+                EditAction::MoveCursorRight => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.move_cursor_right();
+                }),
 
                 // カーソルを先頭に移動
-                EditAction::MoveCursorToHead => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_cursor_to_head();
-                        },
-                    )
-                }
+                EditAction::MoveCursorToHead => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.move_cursor_to_head();
+                }),
 
                 // カーソルを末尾に移動
-                EditAction::MoveCursorToTail => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_cursor_to_tail();
-                        },
-                    )
-                }
+                EditAction::MoveCursorToTail => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.move_cursor_to_tail();
+                }),
 
                 // 現在のCompositionを確定
-                EditAction::Commit => {
-                    self.commit(ec)
-                }
+                EditAction::Commit => self.commit(ec),
 
                 // 現在のCompositionを削除
-                EditAction::Clear => {
-                    self.clear(ec)
-                }
+                EditAction::Clear => self.clear(ec),
 
                 // 辞書変換をキャンセルして元の読みへ戻す
                 EditAction::CancelDictionaryConversion => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.cancel_dictionary_conversion_and_restore_reading();
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.cancel_dictionary_conversion_and_restore_reading();
+                    })
                 }
 
                 // IMEの開閉状態を変更
@@ -273,75 +213,59 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
 
                 // モードコマンドを適用
                 EditAction::ApplyModeCommand(command) => {
-                    let result = self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.apply_mode_command(*command);
-                        },
-                    );
+                    let result = self.update_state_and_text(ec, |ime_state| {
+                        ime_state.apply_mode_command(*command);
+                    });
                     SharedState::notify_lang_bar_update(&self.state);
                     result
                 }
 
                 // ファンクションキーによるComposition変換
                 EditAction::ConvertComposition(target_mode) => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.convert_composition(*target_mode);
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.convert_composition(*target_mode);
+                    })
                 }
 
                 // スペース入力
-                EditAction::InputSpace(is_shift) => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.input_space(*is_shift);
-                        },
-                    )
-                }
+                EditAction::InputSpace(is_shift) => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.input_space(*is_shift);
+                }),
 
                 // 前の変換候補へ移動
-                EditAction::MoveCandidatePrevious => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.select_previous_dictionary_candidate();
-                        },
-                    )
-                }
+                EditAction::MoveCandidatePrevious => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.select_previous_dictionary_candidate();
+                }),
 
                 // 次の変換候補へ移動
-                EditAction::MoveCandidateNext => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.select_next_dictionary_candidate();
-                        },
-                    )
-                }
+                EditAction::MoveCandidateNext => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.select_next_dictionary_candidate();
+                }),
 
                 // 前の文節へ移動
                 EditAction::MoveDictionarySegmentPrevious => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_to_previous_dictionary_segment();
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.move_to_previous_dictionary_segment();
+                    })
                 }
 
                 // 次の文節へ移動
                 EditAction::MoveDictionarySegmentNext => {
-                    self.update_state_and_text(
-                        ec,
-                        |ime_state| {
-                            ime_state.move_to_next_dictionary_segment();
-                        },
-                    )
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.move_to_next_dictionary_segment();
+                    })
                 }
+
+                // 前のN-best経路へ切り替え
+                EditAction::MoveDictionaryPathPrevious => {
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.select_previous_dictionary_path();
+                    })
+                }
+                // 次のN-best経路へ切り替え
+                EditAction::MoveDictionaryPathNext => self.update_state_and_text(ec, |ime_state| {
+                    ime_state.select_next_dictionary_path();
+                }),
             }
         }
     }
@@ -357,11 +281,7 @@ impl SamoyedIMEEditSession {
     /// 戻り値
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_FAIL)`: 失敗した場合
-    unsafe fn update_state_and_text<F>(
-        &self,
-        ec: u32,
-        update: F,
-    ) -> WinResult<()>
+    unsafe fn update_state_and_text<F>(&self, ec: u32, update: F) -> WinResult<()>
     where
         F: FnOnce(&mut ImeState),
     {
@@ -401,7 +321,10 @@ impl SamoyedIMEEditSession {
                 state.ime_state = next_state.clone();
                 drop(state);
                 if let Err(error) = self.sync_candidate_ui(&next_state) {
-                    log(&format!("[SamoyedIME] Candidate UI sync failed: {:?}", error));
+                    log(&format!(
+                        "[SamoyedIME] Candidate UI sync failed: {:?}",
+                        error
+                    ));
                 }
 
                 log("[SamoyedIME] IME state updated without Composition");
@@ -409,13 +332,7 @@ impl SamoyedIMEEditSession {
                 return Ok(());
             }
 
-            let composition = unsafe {
-                self.start_composition(
-                    ec,
-                    &next_text,
-                    next_cursor_pos,
-                )?
-            };
+            let composition = unsafe { self.start_composition(ec, &next_text, next_cursor_pos)? };
 
             let composition_for_window = composition.clone();
             let mut state = self.state.lock().unwrap();
@@ -432,11 +349,17 @@ impl SamoyedIMEEditSession {
                     next_state.get_dictionary_candidates(),
                     next_state.get_dictionary_candidate_index().unwrap_or(0),
                 ) {
-                    log(&format!("[SamoyedIME] Native candidate window failed: {:?}", error));
+                    log(&format!(
+                        "[SamoyedIME] Native candidate window failed: {:?}",
+                        error
+                    ));
                 }
             }
             if let Err(error) = self.sync_candidate_ui(&next_state) {
-                log(&format!("[SamoyedIME] Candidate UI sync failed: {:?}", error));
+                log(&format!(
+                    "[SamoyedIME] Candidate UI sync failed: {:?}",
+                    error
+                ));
             }
 
             return Ok(());
@@ -446,12 +369,7 @@ impl SamoyedIMEEditSession {
 
         // Compositionの文字列が空になった場合
         if next_text.is_empty() {
-            unsafe {
-                self.clear_composition_text(
-                    ec,
-                    &composition,
-                )?
-            };
+            unsafe { self.clear_composition_text(ec, &composition)? };
 
             let mut state = self.state.lock().unwrap();
 
@@ -460,7 +378,10 @@ impl SamoyedIMEEditSession {
             drop(state);
             candidate_window::hide();
             if let Err(error) = self.sync_candidate_ui(&next_state) {
-                log(&format!("[SamoyedIME] Candidate UI sync failed: {:?}", error));
+                log(&format!(
+                    "[SamoyedIME] Candidate UI sync failed: {:?}",
+                    error
+                ));
             }
 
             return Ok(());
@@ -469,29 +390,16 @@ impl SamoyedIMEEditSession {
         // テキストが変化した場合だけCompositionの文字列を更新する
         if text_changed {
             unsafe {
-                self.set_composition_text(
-                    ec,
-                    &composition,
-                    &next_text,
-                )?;
+                self.set_composition_text(ec, &composition, &next_text)?;
             }
         }
 
         // テキストまたはカーソルが変化した場合にSelectionを更新する
         if text_changed || cursor_changed {
-            let cursor_pos_utf16 =
-                Self::cursor_pos_to_utf16(
-                    &next_text,
-                    next_cursor_pos,
-                );
+            let cursor_pos_utf16 = Self::cursor_pos_to_utf16(&next_text, next_cursor_pos);
 
             unsafe {
-                Self::update_selection(
-                    &self.context,
-                    ec,
-                    &composition,
-                    cursor_pos_utf16,
-                )?;
+                Self::update_selection(&self.context, ec, &composition, cursor_pos_utf16)?;
             }
         }
 
@@ -510,17 +418,23 @@ impl SamoyedIMEEditSession {
             next_state.get_dictionary_candidates(),
             next_state.get_dictionary_candidate_index().unwrap_or(0),
         ) {
-            log(&format!("[SamoyedIME] Native candidate window failed: {:?}", error));
+            log(&format!(
+                "[SamoyedIME] Native candidate window failed: {:?}",
+                error
+            ));
         }
         if let Err(error) = self.sync_candidate_ui(&next_state) {
-            log(&format!("[SamoyedIME] Candidate UI sync failed: {:?}", error));
+            log(&format!(
+                "[SamoyedIME] Candidate UI sync failed: {:?}",
+                error
+            ));
         }
 
         Ok(())
     }
 
     /// 候補一覧UIを現在のime_core状態へ同期する。
-    /// 
+    ///
     /// 引数:
     /// * `ime_state`: 現在のime_core状態
     /// 戻り値:
@@ -550,7 +464,10 @@ impl SamoyedIMEEditSession {
         let ui_manager: ITfUIElementMgr = match thread_mgr.cast() {
             Ok(manager) => manager,
             Err(error) => {
-                log(&format!("[SamoyedIME] Candidate UI manager cast failed: {:?}", error));
+                log(&format!(
+                    "[SamoyedIME] Candidate UI manager cast failed: {:?}",
+                    error
+                ));
                 return Err(error);
             }
         };
@@ -567,15 +484,14 @@ impl SamoyedIMEEditSession {
             }
 
             let document_mgr = unsafe { self.context.GetDocumentMgr()? };
-            let (candidate_element, candidate_state) = CandidateListUi::new(
-                document_mgr,
-                candidates.to_vec(),
-                selection.unwrap_or(0),
-            );
+            let (candidate_element, candidate_state) =
+                CandidateListUi::new(document_mgr, candidates.to_vec(), selection.unwrap_or(0));
             let ui_element: ITfUIElement = candidate_element.cast()?;
             let mut show = BOOL(1);
             let mut id = 0u32;
-            if let Err(error) = unsafe { ui_manager.BeginUIElement(&ui_element, &mut show, &mut id) } {
+            if let Err(error) =
+                unsafe { ui_manager.BeginUIElement(&ui_element, &mut show, &mut id) }
+            {
                 log(&format!("[SamoyedIME] BeginUIElement failed: {:?}", error));
                 return Err(error);
             }
@@ -607,7 +523,7 @@ impl SamoyedIMEEditSession {
     }
 
     /// 候補一覧UIを終了する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_FAIL)`: 失敗した場合
@@ -660,12 +576,9 @@ impl SamoyedIMEEditSession {
         // Compositionを開始
         let context_composition: ITfContextComposition = self.context.cast()?;
 
-        let sink: ITfCompositionSink =
-            SamoyedIMECompositionSink::new(self.state.clone()).into();
+        let sink: ITfCompositionSink = SamoyedIMECompositionSink::new(self.state.clone()).into();
 
-        let composition = unsafe {
-            context_composition.StartComposition(ec, &range, &sink)?
-        };
+        let composition = unsafe { context_composition.StartComposition(ec, &range, &sink)? };
 
         log("[SamoyedIME] StartComposition succeeded");
 
@@ -692,9 +605,7 @@ impl SamoyedIMEEditSession {
         // カーソル位置を設定する
         let cursor_pos_utf16 = Self::cursor_pos_to_utf16(text, cursor_pos);
 
-        unsafe {
-            Self::update_selection(&self.context, ec, &composition, cursor_pos_utf16)?
-        };
+        unsafe { Self::update_selection(&self.context, ec, &composition, cursor_pos_utf16)? };
 
         Ok(composition)
     }
@@ -715,25 +626,14 @@ impl SamoyedIMEEditSession {
         composition: &ITfComposition,
         text: &str,
     ) -> WinResult<()> {
-        let utf16_text: Vec<u16> =
-            text.encode_utf16().collect();
+        let utf16_text: Vec<u16> = text.encode_utf16().collect();
 
-        let range = unsafe {
-            composition.GetRange()?
-        };
+        let range = unsafe { composition.GetRange()? };
 
         unsafe {
-            range.SetText(
-                ec,
-                0,
-                &utf16_text,
-            )?;
-            let _ = set_display_attribute(
-                &self.context,
-                ec,
-                &range,
-                &GUID_SAMOYED_DISPLAY_ATTR_INPUT,
-            );
+            range.SetText(ec, 0, &utf16_text)?;
+            let _ =
+                set_display_attribute(&self.context, ec, &range, &GUID_SAMOYED_DISPLAY_ATTR_INPUT);
         };
 
         log(&format!(
@@ -761,7 +661,7 @@ impl SamoyedIMEEditSession {
         let range = unsafe { composition.GetRange()? };
 
         let _ = clear_display_attribute(&self.context, ec, &range);
-        unsafe { range.SetText(ec, 0, &[],)? };
+        unsafe { range.SetText(ec, 0, &[])? };
         unsafe { composition.EndComposition(ec)? };
 
         Ok(())
@@ -784,60 +684,31 @@ impl SamoyedIMEEditSession {
         composition: &ITfComposition,
         cursor_pos_utf16: usize,
     ) -> WinResult<()> {
-        let range = unsafe {
-            composition.GetRange()?
-        };
+        let range = unsafe { composition.GetRange()? };
 
-        let cursor_range = unsafe {
-            range.Clone()?
-        };
+        let cursor_range = unsafe { range.Clone()? };
 
-        unsafe {
-            cursor_range.Collapse(
-                ec,
-                TF_ANCHOR_START,
-            )?
-        };
+        unsafe { cursor_range.Collapse(ec, TF_ANCHOR_START)? };
 
         let mut shifted = 0;
 
-        unsafe {
-            cursor_range.ShiftEnd(
-                ec,
-                cursor_pos_utf16 as i32,
-                &mut shifted,
-                null(),
-            )?
-        };
+        unsafe { cursor_range.ShiftEnd(ec, cursor_pos_utf16 as i32, &mut shifted, null())? };
 
         if shifted != cursor_pos_utf16 as i32 {
             log(&format!(
                 "[SamoyedIME] Cursor shift mismatch: requested={}, actual={}",
-                cursor_pos_utf16,
-                shifted
+                cursor_pos_utf16, shifted
             ));
         }
 
-        unsafe {
-            cursor_range.Collapse(
-                ec,
-                TF_ANCHOR_END,
-            )?
-        };
+        unsafe { cursor_range.Collapse(ec, TF_ANCHOR_END)? };
 
         let selection = TF_SELECTION {
-            range: ManuallyDrop::new(
-                Some(cursor_range)
-            ),
+            range: ManuallyDrop::new(Some(cursor_range)),
             style: Default::default(),
         };
 
-        unsafe {
-            context.SetSelection(
-                ec,
-                &[selection],
-            )?
-        };
+        unsafe { context.SetSelection(ec, &[selection])? };
 
         log(&format!(
             "[SamoyedIME] Selection updated: cursor_pos_utf16={}",
@@ -855,14 +726,8 @@ impl SamoyedIMEEditSession {
     ///
     /// 戻り値
     /// * `usize`: UTF-16単位のカーソル位置
-    fn cursor_pos_to_utf16(
-        text: &str,
-        cursor_pos: usize,
-    ) -> usize {
-        text.chars()
-            .take(cursor_pos)
-            .map(char::len_utf16)
-            .sum()
+    fn cursor_pos_to_utf16(text: &str, cursor_pos: usize) -> usize {
+        text.chars().take(cursor_pos).map(char::len_utf16).sum()
     }
 
     /// テキストを確定する。
@@ -905,10 +770,7 @@ impl SamoyedIMEEditSession {
     /// 戻り値
     /// * `Ok(())` : 成功した場合
     /// * `Err(E_FAIL)` : 失敗した場合
-    unsafe fn clear(
-        &self,
-        ec: u32,
-    ) -> WinResult<()> {
+    unsafe fn clear(&self, ec: u32) -> WinResult<()> {
         self.end_candidate_ui()?;
         let composition = {
             let state = self.state.lock().unwrap();
@@ -919,7 +781,7 @@ impl SamoyedIMEEditSession {
             let range = unsafe { composition.GetRange()? };
 
             let _ = clear_display_attribute(&self.context, ec, &range);
-            unsafe { range.SetText(ec, 0, &[],)? };
+            unsafe { range.SetText(ec, 0, &[])? };
             unsafe { composition.EndComposition(ec)? };
         }
 
@@ -958,7 +820,10 @@ impl SamoyedIMEEditSession {
         // コンパートメントと is_open を同時に更新する
         SharedState::set_keyboard_open(&self.state, is_open)?;
 
-        log(&format!("[SamoyedIME] SetOpen: is_open={}, mode={:?}", is_open, target_mode));
+        log(&format!(
+            "[SamoyedIME] SetOpen: is_open={}, mode={:?}",
+            is_open, target_mode
+        ));
 
         Ok(())
     }

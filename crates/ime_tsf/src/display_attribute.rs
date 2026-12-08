@@ -1,27 +1,26 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
-use windows::core::{implement, BOOL, Error, GUID, Result as WinResult, BSTR};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_FALSE};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, ITfCategoryMgr, ITfContext, ITfProperty, ITfRange,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
-    IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl,
-    TF_DISPLAYATTRIBUTE, TF_DA_COLOR, TF_CT_NONE, TF_LS_DOT, TF_LS_SOLID,
-    TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_ATTR_CONVERTED,
-    GUID_PROP_ATTRIBUTE,
+    CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
+    IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfContext, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
+    ITfProperty, ITfRange, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE,
+    TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_LS_DOT, TF_LS_SOLID,
 };
+use windows::core::{BOOL, BSTR, Error, GUID, Result as WinResult, implement};
 
 use crate::logging::log;
 
-
-pub const GUID_SAMOYED_DISPLAY_ATTR_INPUT: GUID = GUID::from_u128(0xe6d97c36_3918_4a57_8ba5_a8c6ebae0651); // 未確定入力用属性GUID（点線下線）
-pub const GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED: GUID = GUID::from_u128(0xa4f8d227_d779_4bc2_849a_e1bc13e3db67); // 変換中・注目文節用属性GUID（太実線下線）
-pub const GUID_SAMOYED_DISPLAY_ATTR_CONVERTED: GUID = GUID::from_u128(0xf1f8da8c_5f80_4cf9_9db8_028f80cb5a92); // 変換中・非注目文節用属性GUID（細実線下線）
-
+pub const GUID_SAMOYED_DISPLAY_ATTR_INPUT: GUID =
+    GUID::from_u128(0xe6d97c36_3918_4a57_8ba5_a8c6ebae0651); // 未確定入力用属性GUID（点線下線）
+pub const GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED: GUID =
+    GUID::from_u128(0xa4f8d227_d779_4bc2_849a_e1bc13e3db67); // 変換中・注目文節用属性GUID（太実線下線）
+pub const GUID_SAMOYED_DISPLAY_ATTR_CONVERTED: GUID =
+    GUID::from_u128(0xf1f8da8c_5f80_4cf9_9db8_028f80cb5a92); // 変換中・非注目文節用属性GUID（細実線下線）
 
 /// 属性データ定義
 #[derive(Clone)]
@@ -45,11 +44,20 @@ impl DisplayAttributeInfo {
                 guid: GUID_SAMOYED_DISPLAY_ATTR_INPUT,
                 description: "Samoyed IME Input",
                 attribute_info: TF_DISPLAYATTRIBUTE {
-                    crText: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
-                    crBk: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crText: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
+                    crBk: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     lsStyle: TF_LS_DOT,
                     fBoldLine: BOOL(0),
-                    crLine: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crLine: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     bAttr: TF_ATTR_INPUT,
                 },
             },
@@ -63,11 +71,20 @@ impl DisplayAttributeInfo {
                 guid: GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED,
                 description: "Samoyed IME Target Converted",
                 attribute_info: TF_DISPLAYATTRIBUTE {
-                    crText: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
-                    crBk: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crText: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
+                    crBk: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     lsStyle: TF_LS_SOLID,
                     fBoldLine: BOOL(1),
-                    crLine: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crLine: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     bAttr: TF_ATTR_TARGET_CONVERTED,
                 },
             },
@@ -81,11 +98,20 @@ impl DisplayAttributeInfo {
                 guid: GUID_SAMOYED_DISPLAY_ATTR_CONVERTED,
                 description: "Samoyed IME Converted",
                 attribute_info: TF_DISPLAYATTRIBUTE {
-                    crText: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
-                    crBk: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crText: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
+                    crBk: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     lsStyle: TF_LS_SOLID,
                     fBoldLine: BOOL(0),
-                    crLine: TF_DA_COLOR { r#type: TF_CT_NONE, Anonymous: Default::default() },
+                    crLine: TF_DA_COLOR {
+                        r#type: TF_CT_NONE,
+                        Anonymous: Default::default(),
+                    },
                     bAttr: TF_ATTR_CONVERTED,
                 },
             },
@@ -104,7 +130,7 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
     }
 
     /// Descriptionを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(BSTR)`: Description
     /// * `Err(E_FAIL)`: 失敗した場合
@@ -155,7 +181,7 @@ impl ITfDisplayAttributeInfo_Impl for DisplayAttributeInfo_Impl {
 /// EnumDisplayAttributeInfo実装
 #[implement(IEnumTfDisplayAttributeInfo)]
 pub struct EnumDisplayAttributeInfo {
-    index: Cell<usize>, // 現在位置
+    index: Cell<usize>,        // 現在位置
     items: Vec<AttributeData>, // 属性データ
 }
 
@@ -183,7 +209,8 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
         Ok(EnumDisplayAttributeInfo {
             index: Cell::new(self.index.get()),
             items: self.items.clone(),
-        }.into())
+        }
+        .into())
     }
 
     /// 次の要素を取得する。
@@ -214,7 +241,8 @@ impl IEnumTfDisplayAttributeInfo_Impl for EnumDisplayAttributeInfo_Impl {
             }
             let info: ITfDisplayAttributeInfo = DisplayAttributeInfo {
                 data: self.items[cur + i].clone(),
-            }.into();
+            }
+            .into();
             unsafe {
                 *rginfo.add(i) = Some(info);
             }
@@ -341,9 +369,8 @@ pub fn set_display_attribute(
     range: &ITfRange,
     attr_guid: &GUID,
 ) -> WinResult<()> {
-    let category_mgr: ITfCategoryMgr = unsafe {
-        CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?
-    };
+    let category_mgr: ITfCategoryMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
     let guid_atom = unsafe { category_mgr.RegisterGUID(attr_guid)? };
     let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
 
@@ -364,7 +391,10 @@ pub fn set_display_attribute(
     unsafe {
         property.SetValue(ec, range, &var)?;
     }
-    log(&format!("[SamoyedIME] Set display attribute succeeded for guid: {:?}", attr_guid));
+    log(&format!(
+        "[SamoyedIME] Set display attribute succeeded for guid: {:?}",
+        attr_guid
+    ));
     Ok(())
 }
 
@@ -378,11 +408,7 @@ pub fn set_display_attribute(
 /// 戻り値:
 /// * `Ok(())`: 成功した場合
 /// * `Err(E_FAIL)`: 失敗した場合
-pub fn clear_display_attribute(
-    context: &ITfContext,
-    ec: u32,
-    range: &ITfRange,
-) -> WinResult<()> {
+pub fn clear_display_attribute(context: &ITfContext, ec: u32, range: &ITfRange) -> WinResult<()> {
     let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
     unsafe {
         property.Clear(ec, range)?;

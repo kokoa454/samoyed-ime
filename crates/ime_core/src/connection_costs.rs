@@ -1,40 +1,36 @@
 use crate::kanji_converter::ConnectionCostProvider;
 
-
-const MAGIC: &[u8; 8] = b"SMYCST01"; // Mozc形式
+const MAGIC: &[u8; 8] = b"SMYCST01"; // Mozc由来データを格納する形式
 const HEADER_SIZE: usize = 12; // バイナリヘッダのサイズ
 const COST_SIZE: usize = 2; // 1コストあたりのバイト数
-
 
 /// 連接コストバイナリの読み込みエラー
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionCostError {
-    TruncatedHeader, // ヘッダーを読み取るだけのデータがない
-    InvalidMagic, // magicが想定した値と一致しない
+    TruncatedHeader,  // ヘッダーを読み取るだけのデータがない
+    InvalidMagic,     // magicが想定した値と一致しない
     InvalidDimension, // 行列の次元が不正
-    SizeOverflow, // 必要なサイズの計算でオーバーフローした
-    InvalidLength, // バイナリの実際の長さと期待する長さが一致しない
+    SizeOverflow,     // 必要なサイズの計算でオーバーフローした
+    InvalidLength,    // バイナリの実際の長さと期待する長さが一致しない
 }
 
 /// 連接コスト行列への読み取り専用アクセス
 #[derive(Debug)]
 pub struct ConnectionCosts<'a> {
-    data: &'a [u8], // 連接コストのバイナリデータ（コピーせず参照を保持）
+    data: &'a [u8],   // 連接コストのバイナリデータ（コピーせず参照を保持）
     dimension: usize, // 行列の次元
 }
 
 impl<'a> ConnectionCosts<'a> {
     /// バイナリから連接コストを読み込む。
-    /// 
+    ///
     /// 引数:
     /// * `data`: 連接コストのバイナリデータ（コピーせず参照を保持）
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(ConnectionCosts)`: 成功
     /// * `Err(ConnectionCostError)`: エラー発生時
-    pub fn from_bytes(
-        data: &'a [u8],
-    ) -> Result<Self, ConnectionCostError> {
+    pub fn from_bytes(data: &'a [u8]) -> Result<Self, ConnectionCostError> {
         if data.len() < HEADER_SIZE {
             return Err(ConnectionCostError::TruncatedHeader);
         }
@@ -74,15 +70,12 @@ impl<'a> ConnectionCosts<'a> {
     }
 
     /// ビルド時に生成された連接コストを読み込む。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(ConnectionCosts)`: 成功
     /// * `Err(ConnectionCostError)`: エラー発生時
     pub fn embedded() -> Result<ConnectionCosts<'static>, ConnectionCostError> {
-        let data: &'static [u8] = include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/connection_costs.bin"
-        ));
+        let data: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/connection_costs.bin"));
 
         ConnectionCosts::from_bytes(data)
     }
@@ -94,19 +87,15 @@ impl<'a> ConnectionCosts<'a> {
 
     /// 右文脈IDと左文脈IDを指定してコストを取得する。
     /// 行列は [right_id][left_id] の順序で格納されている。
-    /// 
+    ///
     /// 引数:
     /// * `right_id`: 右文脈ID
     /// * `left_id`: 左文脈ID
-    /// 
+    ///
     /// 戻り値:
     /// * `Some(i32)`: コスト
     /// * `None`: IDが範囲外の場合
-    fn cost(
-        &self,
-        right_id: u16,
-        left_id: u16,
-    ) -> Option<i32> {
+    fn cost(&self, right_id: u16, left_id: u16) -> Option<i32> {
         let right = usize::from(right_id);
         let left = usize::from(left_id);
 
@@ -114,12 +103,9 @@ impl<'a> ConnectionCosts<'a> {
             return None;
         }
 
-        let index = right
-            .checked_mul(self.dimension)?
-            .checked_add(left)?;
+        let index = right.checked_mul(self.dimension)?.checked_add(left)?;
 
-        let offset = HEADER_SIZE
-            .checked_add(index.checked_mul(COST_SIZE)?)?;
+        let offset = HEADER_SIZE.checked_add(index.checked_mul(COST_SIZE)?)?;
 
         let end = offset.checked_add(COST_SIZE)?;
         let bytes = self.data.get(offset..end)?;
@@ -132,12 +118,12 @@ impl<'a> ConnectionCosts<'a> {
 
 impl ConnectionCostProvider for ConnectionCosts<'_> {
     /// 文頭から最初の単語へ接続するコスト。
-    /// 
+    ///
     /// 文頭・文末を表すIDは0。
-    /// 
+    ///
     /// 引数:
     /// * `left_id`: 左文脈ID
-    /// 
+    ///
     /// 戻り値:
     /// * `Some(i32)`: コスト
     /// * `None`: IDが範囲外の場合
@@ -146,27 +132,23 @@ impl ConnectionCostProvider for ConnectionCosts<'_> {
     }
 
     /// 直前の単語から次の単語へ接続するコスト。
-    /// 
+    ///
     /// 引数:
     /// * `previous_right_id`: 直前の単語の右文脈ID
     /// * `next_left_id`: 次の単語の左文脈ID
-    /// 
+    ///
     /// 戻り値:
     /// * `Some(i32)`: コスト
     /// * `None`: IDが範囲外の場合
-    fn transition_cost(
-        &self,
-        previous_right_id: u16,
-        next_left_id: u16,
-    ) -> Option<i32> {
+    fn transition_cost(&self, previous_right_id: u16, next_left_id: u16) -> Option<i32> {
         self.cost(previous_right_id, next_left_id)
     }
 
     /// 最後の単語から文末へ接続するコスト。
-    /// 
+    ///
     /// 引数:
     /// * `right_id`: 右文脈ID
-    /// 
+    ///
     /// 戻り値:
     /// * `Some(i32)`: コスト
     /// * `None`: IDが範囲外の場合
@@ -180,11 +162,11 @@ mod tests {
     use super::*;
 
     /// テスト用の連接コストバイナリを作る。
-    /// 
+    ///
     /// 引数:
     /// * `dimension`: 行列の次元
     /// * `costs`: 連接コストの配列（right_id * dimension + left_id の順序）
-    /// 
+    ///
     /// 戻り値:
     /// * `Vec<u8>`: バイナリデータ
     fn make_binary(dimension: u32, costs: &[u16]) -> Vec<u8> {

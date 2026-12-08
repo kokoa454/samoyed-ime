@@ -1,5 +1,4 @@
-use crate::hiragana_converter::{convert, HiraganaConversionResult};
-
+use crate::hiragana_converter::{HiraganaConversionResult, convert};
 
 /// 未確定のローマ字入力を管理する構造体
 #[derive(Clone, PartialEq, Eq)]
@@ -102,7 +101,6 @@ impl RomajiInput {
         )
     }
 }
-
 
 /// テスト
 #[cfg(test)]

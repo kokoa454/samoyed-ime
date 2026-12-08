@@ -2,10 +2,8 @@ use crate::half_width_katakana_table::HALF_WIDTH_KATAKANA_TABLE;
 use crate::romaji_input::RomajiInput;
 use crate::romaji_table::ROMAJI_TABLE;
 
-
 const HIRAGANA_N: &str = "ん"; // 「ん」
 const HALF_ALPHANUMERIC_N: &str = "n"; // 「n」
-
 
 /// 半角英数字を全角英数字に変換する。
 ///
@@ -18,9 +16,7 @@ pub fn half_width_alphanumeric_to_full_width_alphanumeric(text: &str) -> String 
     text.chars()
         .map(|ch| match ch {
             ' ' => '　',
-            c if c.is_ascii_graphic() => {
-                char::from_u32(c as u32 + 0xFEE0).unwrap_or(c)
-            }
+            c if c.is_ascii_graphic() => char::from_u32(c as u32 + 0xFEE0).unwrap_or(c),
             c => c,
         })
         .collect()
@@ -79,15 +75,18 @@ pub fn full_width_alphanumeric_to_half_width_alphanumeric(text: &str) -> String 
 /// * `String`: 変換後の文字列
 pub fn hiragana_to_half_width_katakana(text: &str) -> String {
     let mut result = String::with_capacity(text.len() * 2);
-    
+
     for ch in text.chars() {
-        if let Some(&(_, half)) = HALF_WIDTH_KATAKANA_TABLE.iter().find(|&&(kana, _)| kana == ch) {
+        if let Some(&(_, half)) = HALF_WIDTH_KATAKANA_TABLE
+            .iter()
+            .find(|&&(kana, _)| kana == ch)
+        {
             result.push_str(half);
         } else {
             result.push(to_half_width_alphanumeric_char(ch));
         }
     }
-    
+
     result
 }
 
@@ -127,23 +126,45 @@ pub fn half_width_katakana_to_full_width_katakana(text: &str) -> String {
             Some('ﾞ') => {
                 chars.next();
                 match ch {
-                    'ｶ' => 'ガ', 'ｷ' => 'ギ', 'ｸ' => 'グ', 'ｹ' => 'ゲ', 'ｺ' => 'ゴ',
-                    'ｻ' => 'ザ', 'ｼ' => 'ジ', 'ｽ' => 'ズ', 'ｾ' => 'ゼ', 'ｿ' => 'ゾ',
-                    'ﾀ' => 'ダ', 'ﾁ' => 'ヂ', 'ﾂ' => 'ヅ', 'ﾃ' => 'デ', 'ﾄ' => 'ド',
-                    'ﾊ' => 'バ', 'ﾋ' => 'ビ', 'ﾌ' => 'ブ', 'ﾍ' => 'ベ', 'ﾎ' => 'ボ',
-                    'ｳ' => 'ヴ', _ => ch,
+                    'ｶ' => 'ガ',
+                    'ｷ' => 'ギ',
+                    'ｸ' => 'グ',
+                    'ｹ' => 'ゲ',
+                    'ｺ' => 'ゴ',
+                    'ｻ' => 'ザ',
+                    'ｼ' => 'ジ',
+                    'ｽ' => 'ズ',
+                    'ｾ' => 'ゼ',
+                    'ｿ' => 'ゾ',
+                    'ﾀ' => 'ダ',
+                    'ﾁ' => 'ヂ',
+                    'ﾂ' => 'ヅ',
+                    'ﾃ' => 'デ',
+                    'ﾄ' => 'ド',
+                    'ﾊ' => 'バ',
+                    'ﾋ' => 'ビ',
+                    'ﾌ' => 'ブ',
+                    'ﾍ' => 'ベ',
+                    'ﾎ' => 'ボ',
+                    'ｳ' => 'ヴ',
+                    _ => ch,
                 }
             }
             Some('ﾟ') => {
                 chars.next();
                 match ch {
-                    'ﾊ' => 'パ', 'ﾋ' => 'ピ', 'ﾌ' => 'プ', 'ﾍ' => 'ペ', 'ﾎ' => 'ポ',
+                    'ﾊ' => 'パ',
+                    'ﾋ' => 'ピ',
+                    'ﾌ' => 'プ',
+                    'ﾍ' => 'ペ',
+                    'ﾎ' => 'ポ',
                     _ => ch,
                 }
             }
             _ => {
                 // half が厳密に1文字 かつ その文字が ch に一致する場合のみマッチ
-                HALF_WIDTH_KATAKANA_TABLE.iter()
+                HALF_WIDTH_KATAKANA_TABLE
+                    .iter()
                     .find_map(|&(full, half)| {
                         let mut half_chars = half.chars();
                         let first = half_chars.next();
@@ -184,11 +205,7 @@ pub fn hiragana_to_romaji(text: &str) -> String {
                 let next_romaji = ROMAJI_TABLE
                     .iter()
                     .find(|&&(kana, _)| kana == next_two)
-                    .or_else(|| {
-                        ROMAJI_TABLE
-                            .iter()
-                            .find(|&&(kana, _)| kana == next_one)
-                    })
+                    .or_else(|| ROMAJI_TABLE.iter().find(|&&(kana, _)| kana == next_one))
                     .map(|&(_, romaji)| romaji);
 
                 if let Some(romaji) = next_romaji {
@@ -270,7 +287,6 @@ pub fn romaji_to_hiragana(text: &str) -> String {
     result
 }
 
-
 /// テスト
 #[cfg(test)]
 mod tests {
@@ -298,7 +314,10 @@ mod tests {
 
     #[test]
     fn test_bidirectional_conversion() {
-        assert_eq!(romaji_to_hiragana(&hiragana_to_romaji("ああああ")), "ああああ");
+        assert_eq!(
+            romaji_to_hiragana(&hiragana_to_romaji("ああああ")),
+            "ああああ"
+        );
         assert_eq!(hiragana_to_romaji(&romaji_to_hiragana("aaaa")), "aaaa");
     }
 }

@@ -1,26 +1,25 @@
-use std::sync::{Mutex, OnceLock};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
 
-use windows::core::{implement, w, BOOL, Interface, Ref, Result as WinResult};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
+    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DeleteObject, DrawTextW, EndPaint, FillRect, HGDIOBJ,
+    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfContext, ITfEditSession, ITfEditSession_Impl, ITfSource, ITfTextLayoutSink,
     ITfTextLayoutSink_Impl, TF_E_NOLAYOUT, TF_ES_ASYNC, TF_ES_READ, TF_LC_CHANGE, TfLayoutCode,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, PostMessageW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, HWND_MESSAGE, HWND_TOPMOST,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_APP, WM_ERASEBKGND,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect, HWND_MESSAGE,
+    HWND_TOPMOST, IsWindow, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND,
     WM_NCDESTROY, WM_PAINT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-
+use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement, w};
 
 use crate::logging::log;
 
@@ -34,11 +33,11 @@ const WM_HIDE_CANDIDATE_WINDOW: u32 = WM_APP + 2; // 候補ウィンドウの非
 
 /// 候補ウィンドウの状態
 struct WindowState {
-    task_window: Option<isize>, // タスクウィンドウのハンドル
+    task_window: Option<isize>,      // タスクウィンドウのハンドル
     candidate_window: Option<isize>, // 候補ウィンドウのハンドル
-    rect: RECT, // 候補ウィンドウの位置とサイズ
-    candidates: Vec<String>, // 候補文字列のリスト
-    selection: usize, // 選択中の候補インデックス
+    rect: RECT,                      // 候補ウィンドウの位置とサイズ
+    candidates: Vec<String>,         // 候補文字列のリスト
+    selection: usize,                // 選択中の候補インデックス
 }
 
 static STATE: OnceLock<Mutex<WindowState>> = OnceLock::new(); // 候補ウィンドウの状態を保持するシングルトン
@@ -61,20 +60,20 @@ fn state() -> &'static Mutex<WindowState> {
 
 /// レイアウト更新後に表示する候補の情報
 struct PendingLayoutRequest {
-    context: ITfContext,    // TSFコンテキスト
+    context: ITfContext,         // TSFコンテキスト
     composition: ITfComposition, // 表示対象のComposition
-    client_id: u32, // TSFクライアントID
-    candidates: Vec<String>, // 候補文字列のリスト
-    selection: usize, // 選択中の候補インデックス
-    request_in_flight: bool, // レイアウト変更要求が発行済みか
-    active: bool, // レイアウト変更通知が登録済みか
+    client_id: u32,              // TSFクライアントID
+    candidates: Vec<String>,     // 候補文字列のリスト
+    selection: usize,            // 選択中の候補インデックス
+    request_in_flight: bool,     // レイアウト変更要求が発行済みか
+    active: bool,                // レイアウト変更通知が登録済みか
 }
 
 /// レイアウト変更通知の登録情報
 struct LayoutSubscription {
-    source: ITfSource, // ITfSourceオブジェクト
-    cookie: u32, // UnadviseSinkで使うCookie
-    _sink: ITfTextLayoutSink, // ITfTextLayoutSinkオブジェクト
+    source: ITfSource,                          // ITfSourceオブジェクト
+    cookie: u32,                                // UnadviseSinkで使うCookie
+    _sink: ITfTextLayoutSink,                   // ITfTextLayoutSinkオブジェクト
     pending: Rc<RefCell<PendingLayoutRequest>>, // 保留中のレイアウト変更要求
 }
 
@@ -88,37 +87,24 @@ thread_local! {
 ///
 /// 引数:
 /// * `expected`: 解除したいレイアウト変更要求（指定した場合、同じものだけ解除する）
-fn remove_layout_subscription(
-    expected: Option<&Rc<RefCell<PendingLayoutRequest>>>,
-) {
+fn remove_layout_subscription(expected: Option<&Rc<RefCell<PendingLayoutRequest>>>) {
     let subscription = LAYOUT_SUBSCRIPTION.with(|slot| {
         let mut slot = slot.borrow_mut();
 
         let should_remove = match (slot.as_ref(), expected) {
-            (Some(current), Some(expected)) => {
-                Rc::ptr_eq(&current.pending, expected)
-            }
+            (Some(current), Some(expected)) => Rc::ptr_eq(&current.pending, expected),
             (Some(_), None) => true,
             (None, _) => false,
         };
 
-        if should_remove {
-            slot.take()
-        } else {
-            None
-        }
+        if should_remove { slot.take() } else { None }
     });
 
     if let Some(subscription) = subscription {
         subscription.pending.borrow_mut().active = false;
 
-        if let Err(error) = unsafe {
-            subscription.source.UnadviseSink(subscription.cookie)
-        } {
-            log(&format!(
-                "[SamoyedIME] UnadviseSink failed: {:?}",
-                error
-            ));
+        if let Err(error) = unsafe { subscription.source.UnadviseSink(subscription.cookie) } {
+            log(&format!("[SamoyedIME] UnadviseSink failed: {:?}", error));
         } else {
             log("[SamoyedIME] Text layout sink unadvised");
         }
@@ -177,15 +163,10 @@ impl ITfTextLayoutSink_Impl for LayoutRetrySink_Impl {
 
         log("[SamoyedIME] Layout changed; requesting read edit session");
 
-        let edit_session: ITfEditSession =
-            LayoutRetryEditSession::new(self.pending.clone()).into();
+        let edit_session: ITfEditSession = LayoutRetryEditSession::new(self.pending.clone()).into();
 
         match unsafe {
-            context.RequestEditSession(
-                client_id,
-                &edit_session,
-                TF_ES_ASYNC | TF_ES_READ,
-            )
+            context.RequestEditSession(client_id, &edit_session, TF_ES_ASYNC | TF_ES_READ)
         } {
             Ok(hr) if hr.0 >= 0 => {
                 log(&format!(
@@ -244,20 +225,12 @@ impl ITfEditSession_Impl for LayoutRetryEditSession_Impl {
                 return Ok(());
             }
 
-            (
-                request.context.clone(),
-                request.composition.clone(),
-            )
+            (request.context.clone(), request.composition.clone())
         };
 
         // 古いEditCookieを使い回さず、このEditSessionのecで再取得
         let rect = match composition_rect(&context, ec, &composition) {
-            Ok(rect)
-                if rect.right > rect.left
-                    && rect.bottom > rect.top =>
-            {
-                rect
-            }
+            Ok(rect) if rect.right > rect.left && rect.bottom > rect.top => rect,
             Ok(_) => {
                 self.pending.borrow_mut().request_in_flight = false;
 
@@ -282,21 +255,14 @@ impl ITfEditSession_Impl for LayoutRetryEditSession_Impl {
         let (candidates, selection) = {
             let request = self.pending.borrow();
 
-            if !request.active
-                || request.composition.as_raw() != composition.as_raw()
-            {
+            if !request.active || request.composition.as_raw() != composition.as_raw() {
                 return Ok(());
             }
 
-            (
-                request.candidates.clone(),
-                request.selection,
-            )
+            (request.candidates.clone(), request.selection)
         };
 
-        if let Err(error) =
-            queue_candidate_window_update(rect, &candidates, selection)
-        {
+        if let Err(error) = queue_candidate_window_update(rect, &candidates, selection) {
             self.pending.borrow_mut().request_in_flight = false;
 
             log(&format!(
@@ -360,8 +326,7 @@ fn defer_until_layout(
         request.composition = composition.clone();
         request.client_id = client_id;
         request.candidates = candidates.to_vec();
-        request.selection =
-            selection.min(candidates.len().saturating_sub(1));
+        request.selection = selection.min(candidates.len().saturating_sub(1));
         request.active = true;
 
         log("[SamoyedIME] Pending layout request updated");
@@ -383,12 +348,9 @@ fn defer_until_layout(
 
     let source: ITfSource = context.cast()?;
 
-    let sink: ITfTextLayoutSink =
-        LayoutRetrySink::new(pending.clone()).into();
+    let sink: ITfTextLayoutSink = LayoutRetrySink::new(pending.clone()).into();
 
-    let cookie = unsafe {
-        source.AdviseSink(&ITfTextLayoutSink::IID, &sink)?
-    };
+    let cookie = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink)? };
 
     LAYOUT_SUBSCRIPTION.with(|slot| {
         *slot.borrow_mut() = Some(LayoutSubscription {
@@ -427,8 +389,7 @@ fn queue_candidate_window_update(
 
         state.rect = rect;
         state.candidates = candidates.to_vec();
-        state.selection =
-            selection.min(candidates.len().saturating_sub(1));
+        state.selection = selection.min(candidates.len().saturating_sub(1));
 
         task_window
     };
@@ -558,10 +519,7 @@ pub fn show(
     log("[SamoyedIME] CandidateWindow::show begin");
 
     match composition_rect(context, edit_cookie, composition) {
-        Ok(rect)
-            if rect.right > rect.left
-                && rect.bottom > rect.top =>
-        {
+        Ok(rect) if rect.right > rect.left && rect.bottom > rect.top => {
             log(&format!(
                 "[SamoyedIME] composition_rect succeeded: left={}, top={}, right={}, bottom={}",
                 rect.left, rect.top, rect.right, rect.bottom
@@ -570,16 +528,10 @@ pub fn show(
             // 直接取得できた場合、古い再試行要求を解除
             cancel_layout_subscription();
 
-            queue_candidate_window_update(
-                rect,
-                candidates,
-                selection,
-            )
+            queue_candidate_window_update(rect, candidates, selection)
         }
         Ok(_) => {
-            log(
-                "[SamoyedIME] composition_rect returned an empty rectangle",
-            );
+            log("[SamoyedIME] composition_rect returned an empty rectangle");
 
             defer_candidate_window_until_layout(
                 context,
@@ -590,9 +542,7 @@ pub fn show(
             )
         }
         Err(error) if error.code() == TF_E_NOLAYOUT => {
-            log(
-                "[SamoyedIME] TF_E_NOLAYOUT; waiting for layout change",
-            );
+            log("[SamoyedIME] TF_E_NOLAYOUT; waiting for layout change");
 
             defer_candidate_window_until_layout(
                 context,
@@ -629,13 +579,7 @@ fn defer_candidate_window_until_layout(
         return Ok(());
     };
 
-    defer_until_layout(
-        context,
-        client_id,
-        composition,
-        candidates,
-        selection,
-    )
+    defer_until_layout(context, client_id, composition, candidates, selection)
 }
 
 /// 候補ウィンドウを非表示にする。
@@ -653,10 +597,7 @@ pub fn shutdown() {
 
     if let Some(candidate_window) = state.candidate_window {
         unsafe {
-            let _ = ShowWindow(
-                HWND(candidate_window as *mut _),
-                SW_HIDE,
-            );
+            let _ = ShowWindow(HWND(candidate_window as *mut _), SW_HIDE);
         }
     }
 }
@@ -762,8 +703,7 @@ fn refresh_candidate_window(show: bool) {
         // 表示する候補数に応じて高さを計算
         // ヘッダーとフッターは設けず、候補一覧をコンパクトに表示
         let visible_count = candidates.len().min(MAX_VISIBLE_CANDIDATES).max(1);
-        let height = (visible_count as i32 * CANDIDATE_ROW_HEIGHT
-            + CANDIDATE_VERTICAL_PADDING * 2)
+        let height = (visible_count as i32 * CANDIDATE_ROW_HEIGHT + CANDIDATE_VERTICAL_PADDING * 2)
             .clamp(
                 CANDIDATE_ROW_HEIGHT + CANDIDATE_VERTICAL_PADDING * 2,
                 MAX_CANDIDATE_HEIGHT,
@@ -868,10 +808,7 @@ fn fill_rounded_rect(
 /// * `hdc`: デバイスコンテキストのハンドル
 /// * `hwnd`: ウィンドウハンドル
 #[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn paint_candidates(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    hwnd: HWND,
-) {
+unsafe fn paint_candidates(hdc: windows::Win32::Graphics::Gdi::HDC, hwnd: HWND) {
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
 
@@ -940,9 +877,8 @@ unsafe fn paint_candidates(
 
     // 表示領域に合わせて候補数を制限
     // 選択中の候補が表示範囲外にならないよう開始位置を調整
-    let visible_rows = ((client.bottom - CANDIDATE_VERTICAL_PADDING * 2)
-        / CANDIDATE_ROW_HEIGHT)
-        .max(1) as usize;
+    let visible_rows =
+        ((client.bottom - CANDIDATE_VERTICAL_PADDING * 2) / CANDIDATE_ROW_HEIGHT).max(1) as usize;
     let visible_count = candidates
         .len()
         .min(visible_rows)
@@ -962,8 +898,7 @@ unsafe fn paint_candidates(
         .take(visible_count)
         .enumerate()
     {
-        let top = CANDIDATE_VERTICAL_PADDING
-            + visible_index as i32 * CANDIDATE_ROW_HEIGHT;
+        let top = CANDIDATE_VERTICAL_PADDING + visible_index as i32 * CANDIDATE_ROW_HEIGHT;
         let selected = index == selection;
 
         // 選択行だけに薄い背景と細いアクセントを付ける
@@ -1019,12 +954,7 @@ unsafe fn paint_candidates(
         };
         let _ = SelectObject(hdc, HGDIOBJ(font.0));
         let _ = SetTextColor(hdc, text_color);
-        draw_text_line(
-            hdc,
-            candidate,
-            &mut candidate_rect,
-            0x20 | 0x04 | 0x8000,
-        );
+        draw_text_line(hdc, candidate, &mut candidate_rect, 0x20 | 0x04 | 0x8000);
     }
 
     // 描画後に元のフォントを復元して、作成したフォントを解放

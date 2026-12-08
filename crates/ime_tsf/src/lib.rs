@@ -1,12 +1,12 @@
-mod class_factory;
 mod candidate_ui;
 mod candidate_window;
-mod key_event_sink;
-mod text_input_processor;
-mod logging;
-mod edit_session;
-mod lang_bar;
+mod class_factory;
 mod display_attribute;
+mod edit_session;
+mod key_event_sink;
+mod lang_bar;
+mod logging;
+mod text_input_processor;
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -14,45 +14,46 @@ use std::slice::from_raw_parts;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use class_factory::ClassFactory;
-use windows::core::{GUID, HRESULT, Interface, IUnknown, PCWSTR, Result as WinResult};
-use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_POINTER, HMODULE, S_FALSE, S_OK};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, E_FAIL, E_POINTER, HMODULE, S_FALSE, S_OK,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY_CLASSES_ROOT,
-    KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    HKEY_CLASSES_ROOT, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteTreeW, RegSetValueExW,
 };
 use windows::Win32::UI::TextServices::{
-    ITfCategoryMgr, ITfInputProcessorProfiles, CLSID_TF_CategoryMgr,
-    CLSID_TF_InputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
-    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_DISPLAYATTRIBUTEPROPERTY,
+    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROPERTY,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, ITfCategoryMgr,
+    ITfInputProcessorProfiles,
 };
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Result as WinResult};
 
 use crate::display_attribute::{
-    GUID_SAMOYED_DISPLAY_ATTR_INPUT,
+    GUID_SAMOYED_DISPLAY_ATTR_CONVERTED, GUID_SAMOYED_DISPLAY_ATTR_INPUT,
     GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED,
-    GUID_SAMOYED_DISPLAY_ATTR_CONVERTED,
 };
 
 use crate::logging::log;
-
 
 pub(crate) static LIVE_OBJECT_COUNT: AtomicUsize = AtomicUsize::new(0); // 現在DLLが管理しているCOMオブジェクト数
 pub(crate) static SERVER_LOCK_COUNT: AtomicUsize = AtomicUsize::new(0); // server lock数
 pub const CLSID_SAMOYED_IME: GUID = GUID::from_u128(0xcedc333b_8783_4e6e_9bf5_45310d7bffae); // Samoyed IMEのCLSID
 pub const PROFILE_GUID_SAMOYED_IME: GUID = GUID::from_u128(0xd75a0971_4669_49ea_8ffe_42dc31386891); // Samoyed IMEのTSFプロファイルGUID
 
-
 /// COMクラスオブジェクトを取得する。
-/// 
+///
 /// 引数
 /// * `rclsid`: CLSID
 /// * `riid`: IID
 /// * `ppv`: COMオブジェクトへのポインタ
-/// 
+///
 /// 戻り値
 /// * `Ok(())`: 成功した場合
 /// * `Err(CLASS_E_CLASSNOTAVAILABLE)`: CLSIDが異なる場合
@@ -82,14 +83,17 @@ pub unsafe extern "system" fn DllGetClassObject(
 
         let hr = factory.query(&*riid, ppv);
 
-        log(&format!("[SamoyedIME] DllGetClassObject QueryInterface: HRESULT=0x{:08X}", hr.0 as u32));
+        log(&format!(
+            "[SamoyedIME] DllGetClassObject QueryInterface: HRESULT=0x{:08X}",
+            hr.0 as u32
+        ));
 
         hr
     }
 }
 
 /// DLLをアンロードしてよいか判定する。
-/// 
+///
 /// 戻り値
 /// * `Ok(S_OK)`: 成功した場合
 /// * `Err(S_FALSE)`: DLLをアンロードできない場合
@@ -132,7 +136,8 @@ unsafe fn register_com_server(clsid_str: &str, dll_path: &[u16]) -> WinResult<()
 
     // HKCR\CLSID\{GUID}
     let clsid_wide: Vec<u16> = clsid_key.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { RegCreateKeyExW(
+    unsafe {
+        RegCreateKeyExW(
             HKEY_CLASSES_ROOT,
             PCWSTR(clsid_wide.as_ptr()),
             None,
@@ -142,24 +147,24 @@ unsafe fn register_com_server(clsid_str: &str, dll_path: &[u16]) -> WinResult<()
             None,
             &mut hkey,
             None,
-        ).ok()?;
+        )
+        .ok()?;
     }
 
-    let name_wide: Vec<u16> = "Samoyed IME".encode_utf16().chain(std::iter::once(0)).collect();
-    let name_bytes = unsafe { from_raw_parts(name_wide.as_ptr() as *const u8, name_wide.len() * 2) };
-    unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR::null(),
-            None,
-            REG_SZ,
-            Some(name_bytes),
-        ).ok()?
-    };
+    let name_wide: Vec<u16> = "Samoyed IME"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let name_bytes =
+        unsafe { from_raw_parts(name_wide.as_ptr() as *const u8, name_wide.len() * 2) };
+    unsafe { RegSetValueExW(hkey, PCWSTR::null(), None, REG_SZ, Some(name_bytes)).ok()? };
     let _ = unsafe { RegCloseKey(hkey) };
 
     // HKCR\CLSID\{GUID}\InprocServer32
-    let inproc_wide: Vec<u16> = inproc_key.encode_utf16().chain(std::iter::once(0)).collect();
+    let inproc_wide: Vec<u16> = inproc_key
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         RegCreateKeyExW(
             HKEY_CLASSES_ROOT,
@@ -171,23 +176,23 @@ unsafe fn register_com_server(clsid_str: &str, dll_path: &[u16]) -> WinResult<()
             None,
             &mut hkey,
             None,
-        ).ok()?
+        )
+        .ok()?
     };
 
     let path_bytes = unsafe { from_raw_parts(dll_path.as_ptr() as *const u8, dll_path.len() * 2) };
-    unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR::null(),
-            None,
-            REG_SZ,
-            Some(path_bytes),
-        ).ok()?
-    };
+    unsafe { RegSetValueExW(hkey, PCWSTR::null(), None, REG_SZ, Some(path_bytes)).ok()? };
 
-    let model_wide: Vec<u16> = "Apartment".encode_utf16().chain(std::iter::once(0)).collect();
-    let model_bytes = unsafe { from_raw_parts(model_wide.as_ptr() as *const u8, model_wide.len() * 2) };
-    let threading_wide: Vec<u16> = "ThreadingModel".encode_utf16().chain(std::iter::once(0)).collect();
+    let model_wide: Vec<u16> = "Apartment"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let model_bytes =
+        unsafe { from_raw_parts(model_wide.as_ptr() as *const u8, model_wide.len() * 2) };
+    let threading_wide: Vec<u16> = "ThreadingModel"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     unsafe {
         RegSetValueExW(
             hkey,
@@ -195,7 +200,8 @@ unsafe fn register_com_server(clsid_str: &str, dll_path: &[u16]) -> WinResult<()
             None,
             REG_SZ,
             Some(model_bytes),
-        ).ok()?
+        )
+        .ok()?
     };
 
     let _ = unsafe { RegCloseKey(hkey) };
@@ -210,7 +216,7 @@ unsafe fn unregister_com_server(clsid_str: &str) {
 }
 
 /// DLLをレジストリおよびTSFへ登録する。
-/// 
+///
 /// 戻り値
 /// * `S_OK`: 登録に成功した場合
 /// * `E_FAIL`: 登録に失敗した場合
@@ -237,10 +243,15 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
     }
 
     // 2. TSF プロファイルの登録
-    let profiles: ITfInputProcessorProfiles = match unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) } {
+    let profiles: ITfInputProcessorProfiles = match unsafe {
+        CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+    } {
         Ok(p) => p,
         Err(e) => {
-            log(&format!("[SamoyedIME] CoCreateInstance ITfInputProcessorProfiles failed: {:?}", e));
+            log(&format!(
+                "[SamoyedIME] CoCreateInstance ITfInputProcessorProfiles failed: {:?}",
+                e
+            ));
             return E_FAIL;
         }
     };
@@ -250,7 +261,10 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
         return E_FAIL;
     }
 
-    let profile_name: Vec<u16> = "Samoyed IME".encode_utf16().chain(std::iter::once(0)).collect();
+    let profile_name: Vec<u16> = "Samoyed IME"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     if let Err(e) = unsafe {
         profiles.AddLanguageProfile(
             &CLSID_SAMOYED_IME,
@@ -266,13 +280,17 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
     }
 
     // 3. TSF カテゴリ登録
-    let category_mgr: ITfCategoryMgr = match unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) } {
-        Ok(cm) => cm,
-        Err(e) => {
-            log(&format!("[SamoyedIME] CoCreateInstance ITfCategoryMgr failed: {:?}", e));
-            return E_FAIL;
-        }
-    };
+    let category_mgr: ITfCategoryMgr =
+        match unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) } {
+            Ok(cm) => cm,
+            Err(e) => {
+                log(&format!(
+                    "[SamoyedIME] CoCreateInstance ITfCategoryMgr failed: {:?}",
+                    e
+                ));
+                return E_FAIL;
+            }
+        };
 
     if let Err(e) = unsafe {
         category_mgr.RegisterCategory(
@@ -281,7 +299,10 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
             &CLSID_SAMOYED_IME,
         )
     } {
-        log(&format!("[SamoyedIME] RegisterCategory TIP_KEYBOARD failed: {:?}", e));
+        log(&format!(
+            "[SamoyedIME] RegisterCategory TIP_KEYBOARD failed: {:?}",
+            e
+        ));
         return E_FAIL;
     }
 
@@ -293,7 +314,10 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
             &CLSID_SAMOYED_IME,
         )
     } {
-        log(&format!("[SamoyedIME] RegisterCategory DISPLAYATTRIBUTEPROVIDER failed: {:?}", e));
+        log(&format!(
+            "[SamoyedIME] RegisterCategory DISPLAYATTRIBUTEPROVIDER failed: {:?}",
+            e
+        ));
         return E_FAIL;
     }
 
@@ -311,7 +335,10 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
                 guid,
             )
         } {
-            log(&format!("[SamoyedIME] RegisterCategory DISPLAYATTRIBUTEPROPERTY {:?} failed: {:?}", guid, e));
+            log(&format!(
+                "[SamoyedIME] RegisterCategory DISPLAYATTRIBUTEPROPERTY {:?} failed: {:?}",
+                guid, e
+            ));
             return E_FAIL;
         }
     }
@@ -321,7 +348,7 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
 }
 
 /// DLLの登録を解除する。
-/// 
+///
 /// 戻り値
 /// * `S_OK`: 登録解除に成功した場合
 /// * `E_FAIL`: 登録解除に失敗した場合
@@ -333,7 +360,9 @@ pub unsafe extern "system" fn DllUnregisterServer() -> HRESULT {
 
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 
-    if let Ok(category_mgr) = unsafe { CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER) } {
+    if let Ok(category_mgr) = unsafe {
+        CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
+    } {
         let attr_guids = [
             GUID_SAMOYED_DISPLAY_ATTR_INPUT,
             GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED,
@@ -366,7 +395,13 @@ pub unsafe extern "system" fn DllUnregisterServer() -> HRESULT {
         };
     }
 
-    if let Ok(profiles) = unsafe { CoCreateInstance::<_, ITfInputProcessorProfiles>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER) } {
+    if let Ok(profiles) = unsafe {
+        CoCreateInstance::<_, ITfInputProcessorProfiles>(
+            &CLSID_TF_InputProcessorProfiles,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+    } {
         let _ = unsafe { profiles.Unregister(&CLSID_SAMOYED_IME) };
     }
 

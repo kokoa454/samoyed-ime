@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use crate::composition::Composition;
+use crate::connection_costs::ConnectionCosts;
 use crate::dictionary::Dictionary;
+use crate::kanji_converter::{KanjiConversionResult, KanjiConverter};
 use crate::mode_converter::{
     full_width_alphanumeric_to_half_width_alphanumeric, full_width_katakana_to_hiragana,
     half_width_alphanumeric_to_full_width_alphanumeric, half_width_katakana_to_full_width_katakana,
@@ -9,9 +11,6 @@ use crate::mode_converter::{
     romaji_to_hiragana,
 };
 use crate::romaji_input::RomajiInput;
-use crate::connection_costs::ConnectionCosts;
-use crate::kanji_converter::{KanjiConversionResult, KanjiConverter};
-
 
 const FULL_WIDTH_ZERO: char = '０'; // 全角の0
 const FULL_WIDTH_NINE: char = '９'; // 全角の9
@@ -19,7 +18,7 @@ const HALF_WIDTH_SPACE: char = ' '; // 半角スペース
 const FULL_WIDTH_SPACE: char = '　'; // 全角スペース
 const HIRAGANA_N: &str = "ん"; // 「ん」
 const HALF_ALPHANUMERIC_N: &str = "n"; // 「n」
-
+const DICTIONARY_NBEST_LIMIT: usize = 50; // 通常変換で取得するN-best経路数（初期評価用）
 
 /// 入力モード
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,21 +45,64 @@ struct RomajiFallbackUndo {
     romaji_input: RomajiInput,
 }
 
+/// 辞書変換の複数経路と選択状態の管理
+#[derive(Clone, PartialEq, Eq)]
+struct DictionaryConversionState {
+    paths: Vec<KanjiConversionResult>, // 複数の変換経路
+    selected_path_index: usize,        // 現在選択されている変換経路のインデックス
+}
+
+impl DictionaryConversionState {
+    /// 複数の変換結果から状態を生成する。
+    ///
+    /// 引数:
+    /// * `paths`: N-bestで取得した変換経路
+    ///
+    /// 戻り値:
+    /// * `Option<Self>`: 経路が存在する場合は変換状態
+    fn from_paths(paths: Vec<KanjiConversionResult>) -> Option<Self> {
+        if paths.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            paths,
+            selected_path_index: 0,
+        })
+    }
+
+    /// 現在選択されている変換経路を取得する。
+    ///
+    /// 戻り値:
+    /// * `Option<&KanjiConversionResult>`: 選択されている変換経路。存在しない場合はNone
+    fn current_path(&self) -> Option<&KanjiConversionResult> {
+        self.paths.get(self.selected_path_index)
+    }
+
+    /// 現在選択されている変換経路を可変参照で取得する。
+    ///
+    /// 戻り値:
+    /// * `Option<&mut KanjiConversionResult>`: 選択されている変換経路。存在しない場合はNone
+    fn current_path_mut(&mut self) -> Option<&mut KanjiConversionResult> {
+        self.paths.get_mut(self.selected_path_index)
+    }
+}
+
 /// IMEの状態を管理する構造体
 #[derive(Clone, PartialEq, Eq)]
 pub struct ImeState {
-    input_mode: InputMode, // 現在の入力モード
+    input_mode: InputMode,                                    // 現在の入力モード
     conversion_mode: Option<InputMode>, // ファンクションキー等による一時変換モード
     dictionary_reading: Option<String>, // 辞書変換前の読み
     dictionary_candidates: Vec<String>, // 辞書変換候補
-    dictionary_candidate_index: usize, // 現在の候補位置
-    composition: Composition, // 現在の未確定文字列
-    romaji_input: RomajiInput, // ローマ字入力
+    dictionary_candidate_index: usize,  // 現在の候補位置
+    composition: Composition,           // 現在の未確定文字列
+    romaji_input: RomajiInput,          // ローマ字入力
     last_romaji_fallback_undo: Option<RomajiFallbackUndo>, // 無効なローマ字が確定された直前の状態
-    temporary_ascii_input: bool, // 一時英字入力中かどうか
-    preserve_composition_text: bool, // 入力済み文字列を再変換せず表示するか
-    dictionary_conversion: Option<KanjiConversionResult>, // Viterbiによる変換結果
-    dictionary_segment_index: usize, // 現在操作している文節のインデックス
+    temporary_ascii_input: bool,        // 一時英字入力中かどうか
+    preserve_composition_text: bool,    // 入力済み文字列を再変換せず表示するか
+    dictionary_conversion: Option<DictionaryConversionState>, // Viterbiによる変換結果の管理
+    dictionary_segment_index: usize,    // 現在操作している文節のインデックス
 }
 
 impl ImeState {
@@ -230,7 +272,9 @@ impl ImeState {
                         full_width
                             .chars()
                             .map(|ch| match ch {
-                                FULL_WIDTH_ZERO..=FULL_WIDTH_NINE => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+                                FULL_WIDTH_ZERO..=FULL_WIDTH_NINE => {
+                                    char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
+                                }
                                 _ => ch,
                             })
                             .collect()
@@ -242,7 +286,9 @@ impl ImeState {
                     InputMode::FullWidthKatakana => hiragana_to_full_width_katakana(&normalized),
                     InputMode::HalfWidthKatakana => hiragana_to_half_width_katakana(&normalized),
                     InputMode::FullWidthAlphanumeric => normalized,
-                    InputMode::HalfWidthAlphanumeric => full_width_alphanumeric_to_half_width_alphanumeric(&normalized),
+                    InputMode::HalfWidthAlphanumeric => {
+                        full_width_alphanumeric_to_half_width_alphanumeric(&normalized)
+                    }
                 };
 
                 res.push_str(&converted);
@@ -265,11 +311,11 @@ impl ImeState {
 }
 
 /// モード切替時にCompositionテキストを対象モード向けに変換する。
-/// 
+///
 /// 引数:
 /// * `text`: 変換する文字列
 /// * `target_mode`: 変換先の入力モード
-/// 
+///
 /// 戻り値:
 /// * `String`: 変換後の文字列
 fn convert_text_to_mode(text: &str, target_mode: InputMode) -> String {
@@ -374,9 +420,7 @@ impl ImeState {
 
         let is_kana_mode = matches!(
             self.input_mode,
-            InputMode::Hiragana
-                | InputMode::FullWidthKatakana
-                | InputMode::HalfWidthKatakana
+            InputMode::Hiragana | InputMode::FullWidthKatakana | InputMode::HalfWidthKatakana
         );
 
         let raw = match self.input_mode {
@@ -389,8 +433,7 @@ impl ImeState {
             _ => self.romaji_input.input(input),
         };
 
-        let has_romaji_fallback = is_kana_mode
-            && raw.chars().any(|ch| ch.is_ascii_alphabetic());
+        let has_romaji_fallback = is_kana_mode && raw.chars().any(|ch| ch.is_ascii_alphabetic());
 
         let converted = self.convert_text(&raw);
 
@@ -471,7 +514,8 @@ impl ImeState {
         // 一時英字入力中は、未確定ローマ字分だけカーソル位置をずらす
         if self.preserve_composition_text {
             return self.composition.get_cursor_pos()
-                + self.convert_text(self.romaji_input.get_pending_input())
+                + self
+                    .convert_text(self.romaji_input.get_pending_input())
                     .chars()
                     .count();
         }
@@ -539,27 +583,35 @@ impl ImeState {
             self.romaji_input.clear();
         }
 
-        if !is_shift && self.input_mode == InputMode::Hiragana && can_start_dictionary_conversion && self.has_composition() {
+        if !is_shift
+            && self.input_mode == InputMode::Hiragana
+            && can_start_dictionary_conversion
+            && self.has_composition()
+        {
             let reading: String = self.composition.get_content_units().iter().collect();
 
             // 実際の辞書と連接コストを使ってViterbi変換を試みる
-            let conversion = ConnectionCosts::embedded().ok().and_then(
-                |connection_costs| {
-                    let converter = KanjiConverter::new(
-                        Dictionary::embedded(),
-                        &connection_costs,
-                    );
+            let conversion_paths = ConnectionCosts::embedded()
+                .ok()
+                .and_then(|connection_costs| {
+                    let converter = KanjiConverter::new(Dictionary::embedded(), &connection_costs);
 
-                    converter.convert(&reading).ok()
-                },
-            );
+                    converter
+                        .convert_nbest(&reading, DICTIONARY_NBEST_LIMIT)
+                        .ok()
+                })
+                .unwrap_or_default();
 
-            if let Some(result) =
-                conversion.filter(|result| !result.segments.is_empty())
+            let conversion_paths: Vec<KanjiConversionResult> = conversion_paths
+                .into_iter()
+                .filter(|path| !path.segments.is_empty())
+                .collect();
+
+            if let Some(conversion_state) = DictionaryConversionState::from_paths(conversion_paths)
             {
                 // 読みとViterbiの結果を保持する
                 self.dictionary_reading = Some(reading);
-                self.dictionary_conversion = Some(result);
+                self.dictionary_conversion = Some(conversion_state);
                 self.dictionary_segment_index = 0;
 
                 // 現在の文節に対する候補リストを更新する
@@ -569,6 +621,7 @@ impl ImeState {
                 let surface = self
                     .dictionary_conversion
                     .as_ref()
+                    .and_then(|state| state.current_path())
                     .expect("conversion result was just assigned")
                     .surface();
 
@@ -586,9 +639,7 @@ impl ImeState {
                 .iter()
                 .filter_map(|entry| {
                     let surface = entry.surface.clone();
-                    seen_surfaces
-                        .insert(surface.clone())
-                        .then_some(surface)
+                    seen_surfaces.insert(surface.clone()).then_some(surface)
                 })
                 .collect();
 
@@ -620,7 +671,11 @@ impl ImeState {
             normally_full_width
         };
 
-        let ch = if is_full_width { FULL_WIDTH_SPACE } else { HALF_WIDTH_SPACE };
+        let ch = if is_full_width {
+            FULL_WIDTH_SPACE
+        } else {
+            HALF_WIDTH_SPACE
+        };
         self.composition.insert(ch);
         ch.to_string()
     }
@@ -683,7 +738,7 @@ impl ImeState {
     }
 
     /// Viterbiによる文節変換中かどうかを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `bool`: 変換中の場合はtrue
     pub fn has_dictionary_conversion(&self) -> bool {
@@ -699,7 +754,7 @@ impl ImeState {
     }
 
     /// 辞書変換中の候補を前へ戻す。
-    /// 
+    ///
     /// 戻り値:
     /// * `String`: 選択された候補。候補選択中でない場合は空文字列
     pub fn select_previous_dictionary_candidate(&mut self) -> String {
@@ -712,7 +767,11 @@ impl ImeState {
     /// * `true`: 移動成功
     /// * `false`: 変換中ではない、または次の文節が存在しない
     pub fn move_to_next_dictionary_segment(&mut self) -> bool {
-        let Some(conversion) = self.dictionary_conversion.as_ref() else {
+        let Some(conversion) = self
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|state| state.current_path())
+        else {
             return false;
         };
 
@@ -734,9 +793,7 @@ impl ImeState {
     /// * `true`: 移動成功
     /// * `false`: 変換中ではない、または前の文節が存在しない
     pub fn move_to_previous_dictionary_segment(&mut self) -> bool {
-        if self.dictionary_conversion.is_none()
-            || self.dictionary_segment_index == 0
-        {
+        if self.dictionary_conversion.is_none() || self.dictionary_segment_index == 0 {
             return false;
         }
 
@@ -746,9 +803,93 @@ impl ImeState {
         true
     }
 
+    /// N-bestの変換経路を前後に切り替える。
+    ///
+    /// 引数:
+    /// * `forward`: trueなら次の経路、falseなら前の経路
+    ///
+    /// 戻り値:
+    /// * `bool`: 経路を切り替えた場合はtrue
+    fn select_dictionary_path(&mut self, forward: bool) -> bool {
+        let Some(conversion) = self.dictionary_conversion.as_mut() else {
+            return false;
+        };
+
+        let count = conversion.paths.len();
+
+        // 切り替え可能な経路がない場合
+        if count <= 1 {
+            return false;
+        }
+
+        conversion.selected_path_index = if forward {
+            (conversion.selected_path_index + 1) % count
+        } else if conversion.selected_path_index == 0 {
+            count - 1
+        } else {
+            conversion.selected_path_index - 1
+        };
+
+        // 別経路では文節構造が異なる可能性があるため先頭に戻す
+        self.dictionary_segment_index = 0;
+
+        let Some(surface) = self
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|state| state.current_path())
+            .map(|path| path.surface())
+        else {
+            return false;
+        };
+
+        // 新しい経路の先頭文節に候補一覧を同期
+        self.update_dictionary_candidate_view();
+
+        // Compositionに新しい経路の文字列を反映
+        self.replace_composition(&surface);
+
+        true
+    }
+
+    /// 次のN-best変換経路を選択する。
+    ///
+    /// 戻り値:
+    /// * `bool`: 経路を切り替えた場合はtrue
+    pub fn select_next_dictionary_path(&mut self) -> bool {
+        self.select_dictionary_path(true)
+    }
+
+    /// 前のN-best変換経路を選択する。
+    ///
+    /// 戻り値:
+    /// * `bool`: 経路を切り替えた場合はtrue
+    pub fn select_previous_dictionary_path(&mut self) -> bool {
+        self.select_dictionary_path(false)
+    }
+
+    /// 現在選択されている変換経路のインデックスを取得する。
+    ///
+    /// 戻り値:
+    /// * `Option<usize>`: 0始まりの経路番号。変換中でなければNone
+    pub fn get_dictionary_path_index(&self) -> Option<usize> {
+        self.dictionary_conversion
+            .as_ref()
+            .map(|state| state.selected_path_index)
+    }
+
+    /// N-bestで保持している変換経路数を取得する。
+    ///
+    /// 戻り値:
+    /// * `usize`: 変換経路数。変換中でなければ0
+    pub fn get_dictionary_path_count(&self) -> usize {
+        self.dictionary_conversion
+            .as_ref()
+            .map_or(0, |state| state.paths.len())
+    }
+
     /// 候補選択を前後に進める。
     /// Viterbi結果がある場合は現在の文節の候補を切り替え、全文節の選択候補を連結してCompositionを更新。
-    /// 
+    ///
     /// 引数
     /// * `forward`: trueの場合は次へ、falseの場合は前へ
     ///
@@ -760,10 +901,12 @@ impl ImeState {
         }
 
         // Viterbiによる文節単位の候補切替
-        if let Some(result) = self.dictionary_conversion.as_mut() {
-            let Some(segment) =
-                result.segments.get_mut(self.dictionary_segment_index)
-            else {
+        if let Some(result) = self
+            .dictionary_conversion
+            .as_mut()
+            .and_then(|state| state.current_path_mut())
+        {
+            let Some(segment) = result.segments.get_mut(self.dictionary_segment_index) else {
                 return String::new();
             };
 
@@ -781,8 +924,7 @@ impl ImeState {
                 segment.selected_index - 1
             };
 
-            let selected_candidate =
-                segment.candidates[segment.selected_index].surface.clone();
+            let selected_candidate = segment.candidates[segment.selected_index].surface.clone();
 
             // 選択された候補を反映した全文字列を取得
             let surface = result.surface();
@@ -808,8 +950,7 @@ impl ImeState {
             self.dictionary_candidate_index - 1
         };
 
-        let candidate =
-            self.dictionary_candidates[self.dictionary_candidate_index].clone();
+        let candidate = self.dictionary_candidates[self.dictionary_candidate_index].clone();
 
         self.replace_composition(&candidate);
 
@@ -940,7 +1081,7 @@ impl ImeState {
     }
 
     /// Compositionを指定した文字列に置き換える。
-    /// 
+    ///
     /// 引数:
     /// * `text`: 置き換える文字列
     fn replace_composition(&mut self, text: &str) {
@@ -955,9 +1096,8 @@ impl ImeState {
         let Some((candidates, selected_index)) = self
             .dictionary_conversion
             .as_ref()
-            .and_then(|result| {
-                result.segments.get(self.dictionary_segment_index)
-            })
+            .and_then(|state| state.current_path())
+            .and_then(|result| result.segments.get(self.dictionary_segment_index))
             .map(|segment| {
                 (
                     segment
@@ -2305,11 +2445,7 @@ mod tests {
     // スペースキー入力
     // ============================================================
 
-    fn assert_space_for_mode(
-        mode: InputMode,
-        is_shift: bool,
-        expected: &str,
-    ) {
+    fn assert_space_for_mode(mode: InputMode, is_shift: bool, expected: &str) {
         let mut state = ImeState::new();
 
         // 入力状態を初期化し、テスト対象の入力モードを設定する。
@@ -2321,8 +2457,7 @@ mod tests {
 
         // 入力されたスペースを確認する。
         assert_eq!(
-            actual,
-            expected,
+            actual, expected,
             "input_space() の戻り値が不正: mode={mode:?}, shift={is_shift}"
         );
 
@@ -2480,10 +2615,7 @@ mod tests {
         let selected = state.select_previous_dictionary_candidate();
 
         assert_eq!(selected, last_candidate);
-        assert_eq!(
-            state.get_dictionary_candidate_index(),
-            Some(last_index)
-        );
+        assert_eq!(state.get_dictionary_candidate_index(), Some(last_index));
     }
 
     #[test]
@@ -2583,11 +2715,11 @@ mod tests {
         state.dictionary_reading = Some("わたしは".to_string());
 
         state.dictionary_conversion =
-            Some(crate::kanji_converter::KanjiConversionResult {
+            DictionaryConversionState::from_paths(vec![KanjiConversionResult {
                 reading: "わたしは".to_string(),
                 segments: vec![first_segment, second_segment],
                 total_cost: 0,
-            });
+            }]);
 
         state.dictionary_segment_index = 0;
         state.update_dictionary_candidate_view();
@@ -2595,7 +2727,8 @@ mod tests {
         let surface = state
             .dictionary_conversion
             .as_ref()
-            .unwrap()
+            .and_then(|state| state.current_path())
+            .expect("変換経路が存在すること")
             .surface();
 
         state.replace_composition(&surface);
@@ -2610,7 +2743,8 @@ mod tests {
         assert_eq!(state.dictionary_segment_index, 0);
 
         assert_eq!(
-            state.get_dictionary_candidates()
+            state
+                .get_dictionary_candidates()
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
@@ -2622,7 +2756,8 @@ mod tests {
         assert_eq!(state.dictionary_segment_index, 1);
 
         assert_eq!(
-            state.get_dictionary_candidates()
+            state
+                .get_dictionary_candidates()
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
@@ -2646,7 +2781,8 @@ mod tests {
         assert_eq!(state.dictionary_segment_index, 0);
 
         assert_eq!(
-            state.get_dictionary_candidates()
+            state
+                .get_dictionary_candidates()
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
@@ -2687,21 +2823,19 @@ mod tests {
         assert_eq!(selected, "派");
         assert_eq!(state.get_display_text(), "私派");
 
-        let conversion = state.dictionary_conversion.as_ref().unwrap();
+        let conversion = state
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|state| state.current_path())
+            .expect("変換経路が存在すること");
 
         assert_eq!(
-            conversion.segments[0]
-                .selected_candidate()
-                .unwrap()
-                .surface,
+            conversion.segments[0].selected_candidate().unwrap().surface,
             "私"
         );
 
         assert_eq!(
-            conversion.segments[1]
-                .selected_candidate()
-                .unwrap()
-                .surface,
+            conversion.segments[1].selected_candidate().unwrap().surface,
             "派"
         );
     }
@@ -2747,30 +2881,15 @@ mod tests {
     #[test]
     fn test_sentence_conversion_regression_cases() {
         let cases = [
-            (
-                "nihongowobenkyousuru",
-                "日本語を勉強する",
-            ),
-            (
-                "kyouhaiitenkidesu",
-                "今日はいい天気です",
-            ),
-            (
-                "ashitatoukyouheikimasu",
-                "明日東京へ行きます",
-            ),
+            ("nihongowobenkyousuru", "日本語を勉強する"),
+            ("kyouhaiitenkidesu", "今日はいい天気です"),
+            ("ashitatoukyouheikimasu", "明日東京へ行きます"),
             (
                 "watashihanihongowobenkyoushiteimasu",
                 "私は日本語を勉強しています",
             ),
-            (
-                "iitoomouyo",
-                "いいと思うよ",
-            ),
-            (
-                "watashihasushigasukidesu",
-                "私は寿司が好きです",
-            ),
+            ("iitoomouyo", "いいと思うよ"),
+            ("watashihasushigasukidesu", "私は寿司が好きです"),
         ];
 
         for (romaji, expected) in cases {
@@ -2870,6 +2989,7 @@ mod tests {
             let conversion = state
                 .dictionary_conversion
                 .as_ref()
+                .and_then(|state| state.current_path())
                 .expect("Viterbi変換結果が存在すること");
 
             let reading_chars: Vec<char> = reading.chars().collect();
@@ -2883,8 +3003,7 @@ mod tests {
 
             for segment in &conversion.segments {
                 assert_eq!(
-                    segment.start,
-                    expected_start,
+                    segment.start, expected_start,
                     "文節の範囲が連続していない: input='{}'",
                     romaji
                 );
@@ -2901,14 +3020,11 @@ mod tests {
                     romaji
                 );
 
-                let expected_reading: String = reading_chars
-                    [segment.start..segment.end]
-                    .iter()
-                    .collect();
+                let expected_reading: String =
+                    reading_chars[segment.start..segment.end].iter().collect();
 
                 assert_eq!(
-                    segment.reading,
-                    expected_reading,
+                    segment.reading, expected_reading,
                     "文節の読みが範囲と一致しない: input='{}'",
                     romaji
                 );
@@ -2957,6 +3073,7 @@ mod tests {
             let conversion = state
                 .dictionary_conversion
                 .as_ref()
+                .and_then(|state| state.current_path())
                 .expect("Viterbi変換結果が存在すること");
 
             assert_eq!(
@@ -2978,13 +3095,12 @@ mod tests {
     /// 候補順位の改善時に既存仕様を誤って固定しないため。
     #[test]
     fn test_kinou_candidate_is_available_in_sentence_regression() {
-        let state = convert_romaji_for_regression(
-            "kinouhaamedadattakeredokyouhaharedesu",
-        );
+        let state = convert_romaji_for_regression("kinouhaamedadattakeredokyouhaharedesu");
 
         let conversion = state
             .dictionary_conversion
             .as_ref()
+            .and_then(|state| state.current_path())
             .expect("Viterbi変換結果が存在すること");
 
         let found = conversion
@@ -2993,10 +3109,7 @@ mod tests {
             .flat_map(|segment| segment.candidates.iter())
             .any(|candidate| candidate.surface.contains("昨日"));
 
-        assert!(
-            found,
-            "「昨日」を含む候補が存在しない"
-        );
+        assert!(found, "「昨日」を含む候補が存在しない");
     }
 
     /// 候補を切り替えても、全文字列と文節の選択状態が整合することを確認する。
@@ -3018,6 +3131,7 @@ mod tests {
         let conversion = state
             .dictionary_conversion
             .as_ref()
+            .and_then(|state| state.current_path())
             .expect("候補切り替え後も変換結果が存在すること");
 
         assert_eq!(
@@ -3031,6 +3145,7 @@ mod tests {
         let conversion = state
             .dictionary_conversion
             .as_ref()
+            .and_then(|state| state.current_path())
             .expect("前候補の選択後も変換結果が存在すること");
 
         assert_eq!(
@@ -3091,10 +3206,7 @@ mod tests {
 
         state.cancel_dictionary_conversion_and_restore_reading();
 
-        assert_eq!(
-            state.get_display_text(),
-            "にほんごをべんきょうする"
-        );
+        assert_eq!(state.get_display_text(), "にほんごをべんきょうする");
 
         state.input_space(false);
 
@@ -3103,10 +3215,7 @@ mod tests {
             "キャンセル後に再変換できること"
         );
 
-        assert_eq!(
-            state.get_display_text(),
-            "日本語を勉強する"
-        );
+        assert_eq!(state.get_display_text(), "日本語を勉強する");
     }
 
     // ============================================================
@@ -3334,8 +3443,7 @@ mod tests {
             .ok()
             .expect("接続コストデータを読み込めること");
 
-        let converter =
-            KanjiConverter::new(Dictionary::embedded(), &connection_costs);
+        let converter = KanjiConverter::new(Dictionary::embedded(), &connection_costs);
 
         let result = converter
             .convert(reading)
@@ -3357,23 +3465,17 @@ mod tests {
 
             println!(
                 "\n文節[{}]: reading='{}', range={}..{}",
-                segment_index,
-                segment.reading,
-                segment.start,
-                segment.end
+                segment_index, segment.reading, segment.start, segment.end
             );
 
             println!(
                 "  選択候補: [{}] '{}'",
-                segment.selected_index,
-                selected_surface
+                segment.selected_index, selected_surface
             );
 
             println!("  候補数: {}", segment.candidates.len());
 
-            for (candidate_index, candidate) in
-                segment.candidates.iter().enumerate()
-            {
+            for (candidate_index, candidate) in segment.candidates.iter().enumerate() {
                 let marker = if candidate_index == segment.selected_index {
                     ">"
                 } else {
@@ -3430,5 +3532,155 @@ mod tests {
         }
 
         assert_eq!(state.get_display_text(), "１２３");
+    }
+
+    #[test]
+    fn test_dictionary_conversion_keeps_multiple_nbest_paths() {
+        let state = convert_romaji_for_regression("hattayoichi");
+
+        let conversion = state
+            .dictionary_conversion
+            .as_ref()
+            .expect("N-best変換結果が存在すること");
+
+        // 複数の変換経路が保持されていること
+        assert!(
+            conversion.paths.len() > 1,
+            "複数の変換経路が保持されていない"
+        );
+
+        // 最初は最良経路が選択されていること
+        assert_eq!(conversion.selected_path_index, 0);
+
+        let first_path = conversion
+            .current_path()
+            .expect("現在の変換経路が存在すること");
+
+        assert_eq!(
+            state.get_display_text(),
+            first_path.surface(),
+            "表示文字列が最良経路と一致すること"
+        );
+
+        // [はった][よいち] という別の文節分割が存在すること
+        let has_split_path = conversion.paths.iter().any(|path| {
+            path.segments.len() == 2
+                && path.segments[0].reading == "はった"
+                && path.segments[1].reading == "よいち"
+        });
+
+        assert!(
+            has_split_path,
+            "期待する文節分割 [はった][よいち] がN-bestに含まれていない"
+        );
+    }
+
+    #[test]
+    fn test_dictionary_path_navigation_wraps() {
+        let mut state = convert_romaji_for_regression("hattayoichi");
+
+        let count = state.get_dictionary_path_count();
+
+        assert!(count > 1);
+        assert_eq!(state.get_dictionary_path_index(), Some(0));
+
+        let first_surface = state.get_display_text();
+
+        assert!(state.select_next_dictionary_path());
+        assert_eq!(state.get_dictionary_path_index(), Some(1));
+
+        let conversion = state.dictionary_conversion.as_ref().unwrap();
+        assert_eq!(
+            state.get_display_text(),
+            conversion.current_path().unwrap().surface()
+        );
+
+        assert!(state.select_previous_dictionary_path());
+        assert_eq!(state.get_dictionary_path_index(), Some(0));
+        assert_eq!(state.get_display_text(), first_surface);
+
+        // 最初の経路から前へ移動すると最後の経路へ進む
+        assert!(state.select_previous_dictionary_path());
+        assert_eq!(state.get_dictionary_path_index(), Some(count - 1));
+
+        // 最後から次へ進むと最初に戻る
+        assert!(state.select_next_dictionary_path());
+        assert_eq!(state.get_dictionary_path_index(), Some(0));
+    }
+
+    #[test]
+    fn test_dictionary_path_navigation_resets_segment_and_candidates() {
+        let mut state = convert_romaji_for_regression("hattayoichi");
+
+        // [はった][よいち] の経路を探す
+        let split_path_index = state
+            .dictionary_conversion
+            .as_ref()
+            .expect("N-best変換結果が存在すること")
+            .paths
+            .iter()
+            .position(|path| {
+                path.segments.len() == 2
+                    && path.segments[0].reading == "はった"
+                    && path.segments[1].reading == "よいち"
+            })
+            .expect("期待する2文節の経路が存在すること");
+
+        // 対象の経路まで移動する
+        for _ in 0..split_path_index {
+            assert!(state.select_next_dictionary_path());
+        }
+
+        assert_eq!(state.get_dictionary_path_index(), Some(split_path_index));
+
+        // 2文節目へ移動できること
+        assert!(state.move_to_next_dictionary_segment());
+        assert_eq!(state.dictionary_segment_index, 1);
+
+        // 次の経路へ切り替える
+        assert!(state.select_next_dictionary_path());
+
+        let expected_path_index = (split_path_index + 1) % state.get_dictionary_path_count();
+
+        assert_eq!(state.get_dictionary_path_index(), Some(expected_path_index));
+
+        // 経路切り替え後は先頭文節に戻ること
+        assert_eq!(state.dictionary_segment_index, 0);
+
+        // 新しい経路の先頭文節に候補一覧が同期されること
+        let (expected_candidates, expected_selected_index) = {
+            let conversion = state.dictionary_conversion.as_ref().unwrap();
+            let first_segment = &conversion.current_path().unwrap().segments[0];
+
+            (
+                first_segment
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.surface.clone())
+                    .collect::<Vec<_>>(),
+                first_segment.selected_index,
+            )
+        };
+
+        assert_eq!(
+            state.get_dictionary_candidates(),
+            expected_candidates.as_slice()
+        );
+
+        assert_eq!(
+            state.get_dictionary_candidate_index(),
+            Some(expected_selected_index)
+        );
+    }
+
+    #[test]
+    fn test_dictionary_path_navigation_without_conversion() {
+        let mut state = ImeState::new();
+
+        assert_eq!(state.get_dictionary_path_count(), 0);
+        assert_eq!(state.get_dictionary_path_index(), None);
+
+        assert!(!state.select_next_dictionary_path());
+        assert!(!state.select_previous_dictionary_path());
     }
 }

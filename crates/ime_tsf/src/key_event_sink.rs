@@ -1,28 +1,28 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::{implement, BOOL, GUID, Ref, Result as WinResult};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx,
-    VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME,
-    VK_KANA, VK_KANJI, VK_LEFT, VK_LWIN, VK_MENU, VK_NONCONVERT,
-    VK_OEM_AUTO, VK_OEM_ENLW, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
-    VK_DBE_ALPHANUMERIC, VK_DBE_HIRAGANA, VK_DBE_KATAKANA,
-    VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_SPACE, VK_DOWN, VK_UP,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DBE_ALPHANUMERIC, VK_DBE_HIRAGANA, VK_DBE_KATAKANA, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_HOME, VK_KANA, VK_KANJI, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_NONCONVERT, VK_OEM_AUTO, VK_OEM_ENLW, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE,
+    VK_UP,
 };
 use windows::Win32::UI::TextServices::{ITfContext, ITfKeyEventSink, ITfKeyEventSink_Impl};
+use windows::core::{BOOL, GUID, Ref, Result as WinResult, implement};
 
 use crate::edit_session::EditAction;
 use crate::logging::log;
-use crate::text_input_processor::SharedState;
+use crate::text_input_processor::{
+    GUID_SAMOYED_NBEST_NEXT, GUID_SAMOYED_NBEST_PREVIOUS, SharedState,
+};
 use ime_core::{InputMode, ModeCommand};
-
 
 /// キーイベントを受け取るTSF Sink
 #[implement(ITfKeyEventSink)]
 pub struct KeyEventSink {
-    state: Arc<Mutex<SharedState>>, // IMEの状態
+    state: Arc<Mutex<SharedState>>,      // IMEの状態
     last_toggle: Mutex<Option<Instant>>, // 前回トグルした時刻
 }
 
@@ -36,7 +36,7 @@ impl KeyEventSink {
     }
 
     /// 直近のトグルから十分な時間が経っていれば true を返し、記録を更新する。
-    /// 
+    ///
     /// 戻り値:
     /// * `true`: 十分な時間が経過している場合
     /// * `false`: 十分な時間が経過していない場合
@@ -59,15 +59,13 @@ impl KeyEventSink {
     /// 引数:
     /// * `vk`: Virtual Key code
     /// * `lparam`: キーイベントのLPARAM
+    /// * `source`: 呼び出し元の識別子（デバッグ用）
     ///
     /// 戻り値:
     /// * `Some(EditAction)`: IMEが処理するキーの場合
     /// * `None`: IMEが処理しないキーの場合
-    fn get_key_action(
-        &self,
-        vk: u16,
-        lparam: LPARAM,
-    ) -> Option<EditAction> {
+    fn get_key_action(&self, vk: u16, lparam: LPARAM, source: &'static str) -> Option<EditAction> {
+        let modifiers = ModifierKeyState::current();
         let state = self.state.lock().unwrap();
 
         // IMEがOFFの場合は、何もしない
@@ -88,7 +86,7 @@ impl KeyEventSink {
         }
 
         // 辞書候補の選択中は、上下矢印を候補移動に割り当てる
-        if !has_non_shift_blocking_modifier() {
+        if !modifiers.has_non_shift_blocking() {
             if let Some(action) = route_candidate_navigation_key(
                 vk,
                 ime_state.get_dictionary_candidate_index().is_some(),
@@ -97,37 +95,36 @@ impl KeyEventSink {
             }
 
             // Viterbi変換中は、左右矢印を文節移動に割り当てる
-            if let Some(action) = route_dictionary_segment_navigation_key(
-                vk,
-                ime_state.has_dictionary_conversion(),
-            ) {
+            if let Some(action) =
+                route_dictionary_segment_navigation_key(vk, ime_state.has_dictionary_conversion())
+            {
                 return Some(action);
             }
         }
         // モード遷移キーをチェック
         if let Some(action) = route_edit_key(vk, state.is_open, ime_state.has_active_input()) {
-            if is_function_key(vk) && has_blocking_modifier() {
+            if is_function_key(vk) && modifiers.has_blocking() {
                 return None;
             }
             return Some(action);
         }
 
         // Ctrl, Alt, Winなどの修飾キーはIMEで処理しない
-        if has_non_shift_blocking_modifier() {
+        if modifiers.has_non_shift_blocking() {
             return None;
         }
 
         // スペースキー（Shiftの有無に応じて全角/半角スペースを入力）
         if vk == VK_SPACE.0 {
-            return Some(EditAction::InputSpace(is_shift_down()));
+            return Some(EditAction::InputSpace(modifiers.shift));
         }
 
         // 文字入力
-        if let Some(ch) = vk_to_input_char(vk, lparam) {
+        if let Some(ch) = vk_to_input_char(vk, lparam, modifiers) {
             if ime_state.can_input_char(ch) {
                 return Some(route_character_input(
                     ch,
-                    is_shift_down(),
+                    modifiers.shift,
                     ime_state.get_input_mode(),
                     ime_state.is_temporary_ascii_input(),
                 ));
@@ -178,7 +175,10 @@ impl KeyEventSink {
         }
 
         SharedState::notify_lang_bar_update(&self.state);
-        log(&format!("[SamoyedIME] Toggled is_open={} mode={:?}", target, target_mode));
+        log(&format!(
+            "[SamoyedIME] Toggled is_open={} mode={:?}",
+            target, target_mode
+        ));
     }
 }
 
@@ -202,15 +202,32 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
         lparam: LPARAM,
     ) -> WinResult<BOOL> {
         let vk = wparam.0 as u16;
+        let raw_lparam = lparam.0 as u32;
+        let modifiers = ModifierKeyState::current();
 
-        log(&format!("[SamoyedIME] OnKeyDown: VK=0x{:X}", vk));
+        let scan_code = (raw_lparam >> 16) & 0xFF;
+        let extended = ((raw_lparam >> 24) & 1) != 0;
+        let alt_context = ((raw_lparam >> 29) & 1) != 0;
+
+        log(&format!(
+            "[SamoyedIME] OnKeyDown: VK=0x{:02X}, LPARAM=0x{:08X}, Scan=0x{:02X}, Extended={}, AltContext={}, Alt={}, Ctrl={}, Shift={}, LWin={}, RWin={}",
+            vk,
+            raw_lparam,
+            scan_code,
+            extended,
+            alt_context,
+            modifiers.alt,
+            modifiers.control,
+            modifiers.shift,
+            modifiers.left_win,
+            modifiers.right_win,
+        ));
 
         // モード切替キーとIME ONキーの処理
         {
-            let shift = is_shift_down();
             let state = self.state.lock().unwrap();
             if state.is_open {
-                if let Some(command) = route_mode_key(vk, true, shift) {
+                if let Some(command) = route_mode_key(vk, true, modifiers.shift) {
                     drop(state);
                     let Some(context) = pic.as_ref() else {
                         return Ok(BOOL(1));
@@ -238,7 +255,7 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
                         return Ok(BOOL(1));
                     }
                 }
-            } else if let Some(target_mode) = ime_on_target_mode(vk, shift) {
+            } else if let Some(target_mode) = ime_on_target_mode(vk, modifiers.shift) {
                 drop(state);
                 if self.should_toggle_now() {
                     self.toggle_open(pic, Some(target_mode));
@@ -272,15 +289,11 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
             return Ok(BOOL(0));
         };
 
-        let Some(action) = self.get_key_action(vk, lparam) else {
+        let Some(action) = self.get_key_action(vk, lparam, "OnKeyDown") else {
             return Ok(BOOL(0));
         };
 
-        if let Err(e) = SharedState::request_edit_session(
-            self.state.clone(),
-            context,
-            action,
-        ) {
+        if let Err(e) = SharedState::request_edit_session(self.state.clone(), context, action) {
             log(&format!("[SamoyedIME] RequestEditSession failed: {:?}", e));
             return Ok(BOOL(1));
         }
@@ -330,8 +343,11 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
             return Ok(BOOL(1));
         }
 
-        let shift = is_shift_down();
-        if is_toggle_key(vk) || is_ime_on_key(vk, shift) || route_mode_key(vk, true, shift).is_some() {
+        let modifiers = ModifierKeyState::current();
+        if is_toggle_key(vk)
+            || is_ime_on_key(vk, modifiers.shift)
+            || route_mode_key(vk, true, modifiers.shift).is_some()
+        {
             return Ok(BOOL(1));
         }
 
@@ -364,16 +380,16 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
         }
 
         {
-            let shift = is_shift_down();
+            let modifiers = ModifierKeyState::current();
             let state = self.state.lock().unwrap();
-            if state.is_open && route_mode_key(vk, true, shift).is_some() {
+            if state.is_open && route_mode_key(vk, true, modifiers.shift).is_some() {
                 return Ok(BOOL(1));
-            } else if !state.is_open && is_ime_on_key(vk, shift) {
+            } else if !state.is_open && is_ime_on_key(vk, modifiers.shift) {
                 return Ok(BOOL(1));
             }
         }
 
-        if self.get_key_action(vk, lparam).is_some() {
+        if self.get_key_action(vk, lparam, "OnTestKeyDown").is_some() {
             return Ok(BOOL(1));
         }
 
@@ -399,17 +415,24 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
     ) -> WinResult<BOOL> {
         let vk = wparam.0 as u16;
 
-        let state = self.state.lock().unwrap();
+        let is_eaten = {
+            let state = self.state.lock().unwrap();
 
-        if state.eaten_keys.contains(&vk)
-            || (vk == VK_DBE_ALPHANUMERIC.0 && state.eaten_keys.contains(&VK_DBE_HIRAGANA.0))
-            || (vk == VK_DBE_HIRAGANA.0 && state.eaten_keys.contains(&VK_DBE_ALPHANUMERIC.0))
-        {
+            state.eaten_keys.contains(&vk)
+                || (vk == VK_DBE_ALPHANUMERIC.0 && state.eaten_keys.contains(&VK_DBE_HIRAGANA.0))
+                || (vk == VK_DBE_HIRAGANA.0 && state.eaten_keys.contains(&VK_DBE_ALPHANUMERIC.0))
+        };
+
+        if is_eaten {
             return Ok(BOOL(1));
         }
 
-        let shift = is_shift_down();
-        if is_toggle_key(vk) || is_ime_on_key(vk, shift) || route_mode_key(vk, true, shift).is_some() {
+        let modifiers = ModifierKeyState::current();
+
+        if is_toggle_key(vk)
+            || is_ime_on_key(vk, modifiers.shift)
+            || route_mode_key(vk, true, modifiers.shift).is_some()
+        {
             return Ok(BOOL(1));
         }
 
@@ -426,12 +449,55 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
     /// * `Ok(BOOL(0))`: キーを処理しなかった場合
     /// * `Ok(BOOL(1))`: キーを処理した場合
     /// * `Err(E_UNEXPECTED)`: 予期しないエラーが発生した場合
-    fn OnPreservedKey(
-        &self,
-        _pic: Ref<'_, ITfContext>,
-        _rguid: *const GUID,
-    ) -> WinResult<BOOL> {
-        Ok(BOOL(0))
+    fn OnPreservedKey(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> WinResult<BOOL> {
+        let Some(command_guid) = (unsafe { rguid.as_ref() }) else {
+            log("[SamoyedIME] OnPreservedKey: invalid GUID");
+            return Ok(BOOL(0));
+        };
+
+        let action = if *command_guid == GUID_SAMOYED_NBEST_PREVIOUS {
+            EditAction::MoveDictionaryPathPrevious
+        } else if *command_guid == GUID_SAMOYED_NBEST_NEXT {
+            EditAction::MoveDictionaryPathNext
+        } else {
+            log(&format!(
+                "[SamoyedIME] OnPreservedKey: unknown GUID={:?}",
+                command_guid
+            ));
+            return Ok(BOOL(0));
+        };
+
+        // IMEがONで、複数の変換経路がある場合のみ処理する
+        let can_switch_path = {
+            let state = self.state.lock().unwrap();
+
+            state.is_open && state.ime_state.get_dictionary_path_count() > 1
+        };
+
+        if !can_switch_path {
+            log("[SamoyedIME] OnPreservedKey: no alternative dictionary path");
+            return Ok(BOOL(0));
+        }
+
+        let Some(context) = pic.as_ref() else {
+            log("[SamoyedIME] OnPreservedKey: no context");
+            return Ok(BOOL(0));
+        };
+
+        if let Err(e) = SharedState::request_edit_session(self.state.clone(), context, action) {
+            log(&format!(
+                "[SamoyedIME] OnPreservedKey: RequestEditSession failed: {:?}",
+                e
+            ));
+            return Ok(BOOL(0));
+        }
+
+        log(&format!(
+            "[SamoyedIME] OnPreservedKey: handled GUID={:?}",
+            command_guid
+        ));
+
+        Ok(BOOL(1))
     }
 
     /// フォーカスが変更されたときに呼ばれる。
@@ -447,21 +513,62 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
     }
 }
 
+/// キーボードの修飾キー状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModifierKeyState {
+    alt: bool,       // Altキーが押下されているか
+    control: bool,   // Ctrlキーが押下されているか
+    shift: bool,     // Shiftキーが押下されているか
+    left_win: bool,  // 左Windowsキーが押下されているか
+    right_win: bool, // 右Windowsキーが押下されているか
+}
+
+impl ModifierKeyState {
+    /// Windows APIから現在の修飾キー状態を取得する。
+    fn current() -> Self {
+        unsafe {
+            Self {
+                alt: GetKeyState(VK_MENU.0 as i32) < 0,
+                control: GetKeyState(VK_CONTROL.0 as i32) < 0,
+                shift: GetKeyState(VK_SHIFT.0 as i32) < 0,
+                left_win: GetKeyState(VK_LWIN.0 as i32) < 0,
+                right_win: GetKeyState(VK_RWIN.0 as i32) < 0,
+            }
+        }
+    }
+
+    /// Shift以外の修飾キーが押下されているかを判定する。
+    ///
+    /// 戻り値:
+    /// * `true`: Shift以外の修飾キーが押下されている場合
+    /// * `false`: それ以外の場合
+    fn has_non_shift_blocking(self) -> bool {
+        self.control || self.alt || self.left_win || self.right_win
+    }
+
+    /// いずれかの修飾キーが押下されているかを判定する。
+    ///
+    /// 戻り値:
+    /// * `true`: いずれかの修飾キーが押下されている場合
+    /// * `false`: それ以外の場合
+    fn has_blocking(self) -> bool {
+        self.has_non_shift_blocking() || self.shift
+    }
+}
+
 /// Virtual Key codeから実際の入力文字へ変換する。
 ///
 /// 引数:
 /// * `vk`: Virtual Key code
 /// * `lparam`: キーイベントのLPARAM
+/// * `modifiers`: 修飾キー状態
 ///
 /// 戻り値:
 /// * `Some(char)`: 変換できた入力文字
 /// * `None`: IMEで処理しないキーの場合
-fn vk_to_input_char(
-    vk: u16,
-    lparam: LPARAM,
-) -> Option<char> {
+fn vk_to_input_char(vk: u16, lparam: LPARAM, modifiers: ModifierKeyState) -> Option<char> {
     // Ctrl / Alt / Windowsキーとの組み合わせはIMEで処理しない
-    if has_non_shift_blocking_modifier() {
+    if modifiers.has_non_shift_blocking() {
         return None;
     }
 
@@ -472,30 +579,21 @@ fn vk_to_input_char(
             return None;
         }
 
-        let shift = GetKeyState(VK_SHIFT.0 as i32);
-        let control = GetKeyState(VK_CONTROL.0 as i32);
-        let alt = GetKeyState(VK_MENU.0 as i32);
-
         keyboard_state[VK_SHIFT.0 as usize] =
-            (keyboard_state[VK_SHIFT.0 as usize] & 0x01)
-                | if shift < 0 { 0x80 } else { 0 };
+            (keyboard_state[VK_SHIFT.0 as usize] & 0x01) | if modifiers.shift { 0x80 } else { 0 };
 
-        keyboard_state[VK_CONTROL.0 as usize] =
-            (keyboard_state[VK_CONTROL.0 as usize] & 0x01)
-                | if control < 0 { 0x80 } else { 0 };
+        keyboard_state[VK_CONTROL.0 as usize] = (keyboard_state[VK_CONTROL.0 as usize] & 0x01)
+            | if modifiers.control { 0x80 } else { 0 };
 
         keyboard_state[VK_MENU.0 as usize] =
-            (keyboard_state[VK_MENU.0 as usize] & 0x01)
-                | if alt < 0 { 0x80 } else { 0 };
+            (keyboard_state[VK_MENU.0 as usize] & 0x01) | if modifiers.alt { 0x80 } else { 0 };
     }
 
     // キーイベントのLPARAMからスキャンコードを取得
     let scan_code = ((lparam.0 >> 16) & 0xFF) as u32;
 
     // 現在のキーボードレイアウトを取得
-    let keyboard_layout = unsafe {
-        GetKeyboardLayout(0)
-    };
+    let keyboard_layout = unsafe { GetKeyboardLayout(0) };
 
     let mut buffer = [0u16; 8];
 
@@ -531,53 +629,12 @@ fn vk_to_input_char(
     if chars.next().is_some() {
         return None;
     }
-
     // Shift+英字は小文字に変換してIMEに渡す
-    if ch.is_ascii_alphabetic() && !is_shift_down() {
+    if ch.is_ascii_alphabetic() && !modifiers.shift {
         ch = ch.to_ascii_lowercase();
     }
 
     Some(ch)
-}
-
-/// Shift以外の修飾キーが押下されているかを取得する。
-///
-/// 戻り値:
-/// * `true`: 修飾キーが押下されている場合
-/// * `false`: 修飾キーが押下されていない場合
-fn has_non_shift_blocking_modifier() -> bool {
-    unsafe {
-        GetKeyState(VK_CONTROL.0 as i32) < 0
-            || GetKeyState(VK_MENU.0 as i32) < 0
-            || GetKeyState(VK_LWIN.0 as i32) < 0
-            || GetKeyState(VK_RWIN.0 as i32) < 0
-    }
-}
-
-/// Shiftキーが押下されているかを取得する。
-///
-/// 戻り値:
-/// * `true`: Shiftキーが押下されている場合
-/// * `false`: Shiftキーが押下されていない場合
-fn is_shift_down() -> bool {
-    unsafe {
-        GetKeyState(VK_SHIFT.0 as i32) < 0
-    }
-}
-
-/// 修飾キーが押下されているかを取得する。
-///
-/// 戻り値:
-/// * `true`: 修飾キーが押下されている場合
-/// * `false`: 修飾キーが押下されていない場合
-fn has_blocking_modifier() -> bool {
-    unsafe {
-        GetKeyState(VK_CONTROL.0 as i32) < 0
-            || GetKeyState(VK_MENU.0 as i32) < 0
-            || GetKeyState(VK_LWIN.0 as i32) < 0
-            || GetKeyState(VK_RWIN.0 as i32) < 0
-            || GetKeyState(VK_SHIFT.0 as i32) < 0
-    }
 }
 
 /// IMEの開閉を切り替えるキーかどうかを判定する。
@@ -602,11 +659,7 @@ fn is_toggle_key(vk: u16) -> bool {
 /// 戻り値:
 /// * `Some(EditAction)`: IMEが処理するキーの場合
 /// * `None`: アプリへ渡すキーの場合
-pub(crate) fn route_edit_key(
-    vk: u16,
-    is_open: bool,
-    has_active_input: bool,
-) -> Option<EditAction> {
+pub(crate) fn route_edit_key(vk: u16, is_open: bool, has_active_input: bool) -> Option<EditAction> {
     // IMEがOFFのときは何もしない
     if !is_open {
         return None;
@@ -627,11 +680,21 @@ pub(crate) fn route_edit_key(
         x if x == VK_END.0 => Some(EditAction::MoveCursorToTail),
         x if x == VK_RETURN.0 => Some(EditAction::Commit),
         x if x == VK_ESCAPE.0 => Some(EditAction::Clear),
-        x if x == VK_F6.0 => Some(EditAction::ConvertComposition(ime_core::InputMode::Hiragana)),
-        x if x == VK_F7.0 => Some(EditAction::ConvertComposition(ime_core::InputMode::FullWidthKatakana)),
-        x if x == VK_F8.0 => Some(EditAction::ConvertComposition(ime_core::InputMode::HalfWidthKatakana)),
-        x if x == VK_F9.0 => Some(EditAction::ConvertComposition(ime_core::InputMode::FullWidthAlphanumeric)),
-        x if x == VK_F10.0 => Some(EditAction::ConvertComposition(ime_core::InputMode::HalfWidthAlphanumeric)),
+        x if x == VK_F6.0 => Some(EditAction::ConvertComposition(
+            ime_core::InputMode::Hiragana,
+        )),
+        x if x == VK_F7.0 => Some(EditAction::ConvertComposition(
+            ime_core::InputMode::FullWidthKatakana,
+        )),
+        x if x == VK_F8.0 => Some(EditAction::ConvertComposition(
+            ime_core::InputMode::HalfWidthKatakana,
+        )),
+        x if x == VK_F9.0 => Some(EditAction::ConvertComposition(
+            ime_core::InputMode::FullWidthAlphanumeric,
+        )),
+        x if x == VK_F10.0 => Some(EditAction::ConvertComposition(
+            ime_core::InputMode::HalfWidthAlphanumeric,
+        )),
         _ => None,
     }
 }
@@ -678,12 +741,8 @@ pub(crate) fn route_dictionary_segment_navigation_key(
     }
 
     match vk {
-        x if x == VK_LEFT.0 => {
-            Some(EditAction::MoveDictionarySegmentPrevious)
-        }
-        x if x == VK_RIGHT.0 => {
-            Some(EditAction::MoveDictionarySegmentNext)
-        }
+        x if x == VK_LEFT.0 => Some(EditAction::MoveDictionarySegmentPrevious),
+        x if x == VK_RIGHT.0 => Some(EditAction::MoveDictionarySegmentNext),
         _ => None,
     }
 }
@@ -710,9 +769,7 @@ pub(crate) fn route_character_input(
 
     let is_kana_mode = matches!(
         input_mode,
-        InputMode::Hiragana
-            | InputMode::FullWidthKatakana
-            | InputMode::HalfWidthKatakana
+        InputMode::Hiragana | InputMode::FullWidthKatakana | InputMode::HalfWidthKatakana
     );
 
     if is_shift && ch.is_ascii_alphabetic() && is_kana_mode {
@@ -723,7 +780,7 @@ pub(crate) fn route_character_input(
 }
 
 /// ファンクションキー（F6〜F10）かどうかを判定する。
-/// 
+///
 /// 引数:
 /// * `vk`: Virtual Key code
 ///
@@ -752,22 +809,16 @@ pub(crate) fn route_mode_key(vk: u16, is_open: bool, is_shift: bool) -> Option<M
     match vk {
         // ひらがな（かなキー）：どのモードからでもひらがなに戻る
         x if x == VK_KANA.0 || x == VK_DBE_HIRAGANA.0 => {
-            Some(ModeCommand::SetInputMode(
-                ime_core::InputMode::Hiragana,
-            ))
+            Some(ModeCommand::SetInputMode(ime_core::InputMode::Hiragana))
         }
 
         // 全角カタカナ
-        x if x == VK_DBE_KATAKANA.0 => {
-            Some(ModeCommand::SetInputMode(
-                ime_core::InputMode::FullWidthKatakana,
-            ))
-        }
+        x if x == VK_DBE_KATAKANA.0 => Some(ModeCommand::SetInputMode(
+            ime_core::InputMode::FullWidthKatakana,
+        )),
 
         // 無変換：かな種別を巡回（ひらがな→全角カタカナ→半角カタカナ）
-        x if x == VK_NONCONVERT.0 => {
-            Some(ModeCommand::SwitchKanaType)
-        }
+        x if x == VK_NONCONVERT.0 => Some(ModeCommand::SwitchKanaType),
 
         // 英数キー（よくCaps）：半角英数 ⇔ ひらがな の切り替え
         // Shiftキーが押されていない場合のみ英数キーとして処理する
@@ -795,13 +846,9 @@ pub(crate) fn ime_on_target_mode(vk: u16, is_shift: bool) -> Option<ime_core::In
             Some(ime_core::InputMode::HalfWidthAlphanumeric)
         }
         // 全角カタカナ
-        x if x == VK_DBE_KATAKANA.0 => {
-            Some(ime_core::InputMode::FullWidthKatakana)
-        }
+        x if x == VK_DBE_KATAKANA.0 => Some(ime_core::InputMode::FullWidthKatakana),
         // ひらがな
-        x if x == VK_KANA.0 || x == VK_DBE_HIRAGANA.0 => {
-            Some(ime_core::InputMode::Hiragana)
-        }
+        x if x == VK_KANA.0 || x == VK_DBE_HIRAGANA.0 => Some(ime_core::InputMode::Hiragana),
         _ => None,
     }
 }
@@ -818,7 +865,6 @@ pub(crate) fn ime_on_target_mode(vk: u16, is_shift: bool) -> Option<ime_core::In
 pub(crate) fn is_ime_on_key(vk: u16, is_shift: bool) -> bool {
     ime_on_target_mode(vk, is_shift).is_some()
 }
-
 
 /// テスト
 #[cfg(test)]
@@ -851,17 +897,38 @@ mod tests {
 
     #[test]
     fn test_cursor_keys_with_pending() {
-        assert_eq!(route_edit_key(VK_LEFT.0, true, true), Some(EditAction::MoveCursorLeft));
-        assert_eq!(route_edit_key(VK_RIGHT.0, true, true), Some(EditAction::MoveCursorRight));
-        assert_eq!(route_edit_key(VK_HOME.0, true, true), Some(EditAction::MoveCursorToHead));
-        assert_eq!(route_edit_key(VK_END.0, true, true), Some(EditAction::MoveCursorToTail));
+        assert_eq!(
+            route_edit_key(VK_LEFT.0, true, true),
+            Some(EditAction::MoveCursorLeft)
+        );
+        assert_eq!(
+            route_edit_key(VK_RIGHT.0, true, true),
+            Some(EditAction::MoveCursorRight)
+        );
+        assert_eq!(
+            route_edit_key(VK_HOME.0, true, true),
+            Some(EditAction::MoveCursorToHead)
+        );
+        assert_eq!(
+            route_edit_key(VK_END.0, true, true),
+            Some(EditAction::MoveCursorToTail)
+        );
     }
 
     #[test]
     fn test_edit_keys_with_pending() {
-        assert_eq!(route_edit_key(VK_BACK.0, true, true), Some(EditAction::Backspace));
-        assert_eq!(route_edit_key(VK_RETURN.0, true, true), Some(EditAction::Commit));
-        assert_eq!(route_edit_key(VK_ESCAPE.0, true, true), Some(EditAction::Clear));
+        assert_eq!(
+            route_edit_key(VK_BACK.0, true, true),
+            Some(EditAction::Backspace)
+        );
+        assert_eq!(
+            route_edit_key(VK_RETURN.0, true, true),
+            Some(EditAction::Commit)
+        );
+        assert_eq!(
+            route_edit_key(VK_ESCAPE.0, true, true),
+            Some(EditAction::Clear)
+        );
     }
 
     #[test]
@@ -1005,7 +1072,10 @@ mod tests {
     #[test]
     fn test_route_mode_key_caps_with_shift_returns_none() {
         let result = route_mode_key(VK_CAPITAL.0, true, true);
-        assert_eq!(result, None, "Shift+Caps は CapsLock のため IME が処理しない");
+        assert_eq!(
+            result, None,
+            "Shift+Caps は CapsLock のため IME が処理しない"
+        );
     }
 
     /// IME OFF 中はどのモードキーもNone
@@ -1023,7 +1093,8 @@ mod tests {
             assert_eq!(
                 route_mode_key(vk, false, false),
                 None,
-                "IME OFF 時は VK=0x{:X} がモード切替になってはいけない", vk
+                "IME OFF 時は VK=0x{:X} がモード切替になってはいけない",
+                vk
             );
         }
     }
@@ -1051,7 +1122,8 @@ mod tests {
             assert_eq!(
                 route_mode_key(vk, true, false),
                 Some(ModeCommand::SetInputMode(InputMode::Hiragana)),
-                "VK=0x{:X} → Hiragana", vk
+                "VK=0x{:X} → Hiragana",
+                vk
             );
         }
 
@@ -1145,11 +1217,36 @@ mod tests {
             (VK_END.0, Some(EditAction::MoveCursorToTail)),
             (VK_RETURN.0, Some(EditAction::Commit)),
             (VK_ESCAPE.0, Some(EditAction::Clear)),
-            (VK_F6.0, Some(EditAction::ConvertComposition(ime_core::InputMode::Hiragana))),
-            (VK_F7.0, Some(EditAction::ConvertComposition(ime_core::InputMode::FullWidthKatakana))),
-            (VK_F8.0, Some(EditAction::ConvertComposition(ime_core::InputMode::HalfWidthKatakana))),
-            (VK_F9.0, Some(EditAction::ConvertComposition(ime_core::InputMode::FullWidthAlphanumeric))),
-            (VK_F10.0, Some(EditAction::ConvertComposition(ime_core::InputMode::HalfWidthAlphanumeric))),
+            (
+                VK_F6.0,
+                Some(EditAction::ConvertComposition(
+                    ime_core::InputMode::Hiragana,
+                )),
+            ),
+            (
+                VK_F7.0,
+                Some(EditAction::ConvertComposition(
+                    ime_core::InputMode::FullWidthKatakana,
+                )),
+            ),
+            (
+                VK_F8.0,
+                Some(EditAction::ConvertComposition(
+                    ime_core::InputMode::HalfWidthKatakana,
+                )),
+            ),
+            (
+                VK_F9.0,
+                Some(EditAction::ConvertComposition(
+                    ime_core::InputMode::FullWidthAlphanumeric,
+                )),
+            ),
+            (
+                VK_F10.0,
+                Some(EditAction::ConvertComposition(
+                    ime_core::InputMode::HalfWidthAlphanumeric,
+                )),
+            ),
         ];
 
         for (vk, expected) in &edit_keys {
@@ -1157,21 +1254,24 @@ mod tests {
             assert_eq!(
                 route_edit_key(*vk, true, true),
                 *expected,
-                "VK=0x{:X}: IME ON+active_input時はIMEが処理すべき", vk
+                "VK=0x{:X}: IME ON+active_input時はIMEが処理すべき",
+                vk
             );
 
             // IME ON + 未確定なし → アプリへ渡す
             assert_eq!(
                 route_edit_key(*vk, true, false),
                 None,
-                "VK=0x{:X}: 未確定なし時はアプリへ渡すべき", vk
+                "VK=0x{:X}: 未確定なし時はアプリへ渡すべき",
+                vk
             );
 
             // IME OFF → アプリへ渡す
             assert_eq!(
                 route_edit_key(*vk, false, true),
                 None,
-                "VK=0x{:X}: IME OFF時はアプリへ渡すべき", vk
+                "VK=0x{:X}: IME OFF時はアプリへ渡すべき",
+                vk
             );
         }
     }
@@ -1190,8 +1290,11 @@ mod tests {
             .expect("Caps(Shiftなし)はモード切替キーであるべき");
         state.apply_mode_command(command);
 
-        assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric,
-            "ひらがな→Caps→半角英数になるべき");
+        assert_eq!(
+            state.get_input_mode(),
+            InputMode::HalfWidthAlphanumeric,
+            "ひらがな→Caps→半角英数になるべき"
+        );
     }
 
     /// 半角英数モードでCapsキーを押すとひらがなモードに戻る
@@ -1204,8 +1307,11 @@ mod tests {
             .expect("Caps(Shiftなし)はモード切替キーであるべき");
         state.apply_mode_command(command);
 
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana,
-            "半角英数→Caps→ひらがなに戻るべき");
+        assert_eq!(
+            state.get_input_mode(),
+            InputMode::Hiragana,
+            "半角英数→Caps→ひらがなに戻るべき"
+        );
     }
 
     /// 英数キー（VK_DBE_ALPHANUMERIC）でも同じくひらがな↔半角英数がトグルする
@@ -1233,8 +1339,11 @@ mod tests {
         let cmd = route_mode_key(VK_CAPITAL.0, true, false).unwrap();
         state.apply_mode_command(cmd);
 
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana,
-            "全角カタカナ→Caps→ひらがなに戻るべき");
+        assert_eq!(
+            state.get_input_mode(),
+            InputMode::Hiragana,
+            "全角カタカナ→Caps→ひらがなに戻るべき"
+        );
     }
 
     /// 全角英数モードからCapsキーを押すとひらがなに戻る
@@ -1246,8 +1355,11 @@ mod tests {
         let cmd = route_mode_key(VK_CAPITAL.0, true, false).unwrap();
         state.apply_mode_command(cmd);
 
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana,
-            "全角英数→Caps→ひらがなに戻るべき");
+        assert_eq!(
+            state.get_input_mode(),
+            InputMode::Hiragana,
+            "全角英数→Caps→ひらがなに戻るべき"
+        );
     }
 
     /// 半角カタカナモードからCapsキーを押すとひらがなに戻る
@@ -1259,8 +1371,11 @@ mod tests {
         let cmd = route_mode_key(VK_CAPITAL.0, true, false).unwrap();
         state.apply_mode_command(cmd);
 
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana,
-            "半角カタカナ→Caps→ひらがなに戻るべき");
+        assert_eq!(
+            state.get_input_mode(),
+            InputMode::Hiragana,
+            "半角カタカナ→Caps→ひらがなに戻るべき"
+        );
     }
 
     /// 半角英数モードでaaaaと入力した状態でCapsキーを押すと「ああああ」になり、再度押すと「aaaa」に戻る
@@ -1314,7 +1429,8 @@ mod tests {
     /// F6〜F10のファンクションキーによる変換E2Eテスト
     #[test]
     fn test_e2e_function_keys_f6_to_f10() {
-        let run_test = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY, expected: &str| {
+        let run_test = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
+                        expected: &str| {
             let mut state = ImeState::new();
             for ch in "tesuto".chars() {
                 state.input_char(ch);
@@ -1359,7 +1475,7 @@ mod tests {
         let state = std::sync::Arc::new(std::sync::Mutex::new(shared_state));
         let sink = KeyEventSink::new(state.clone());
 
-        let action = sink.get_key_action(VK_SPACE.0, LPARAM(0));
+        let action = sink.get_key_action(VK_SPACE.0, LPARAM(0), "test");
         assert!(matches!(action, Some(EditAction::InputSpace(_))));
     }
 
@@ -1448,33 +1564,18 @@ mod tests {
     #[test]
     fn test_shifted_character_can_start_temporary_ascii_input() {
         assert_eq!(
-            route_character_input(
-                'G',
-                true,
-                InputMode::Hiragana,
-                false,
-            ),
+            route_character_input('G', true, InputMode::Hiragana, false,),
             EditAction::StartTemporaryAscii('G')
         );
 
         assert_eq!(
-            route_character_input(
-                'i',
-                false,
-                InputMode::Hiragana,
-                true,
-            ),
+            route_character_input('i', false, InputMode::Hiragana, true,),
             EditAction::InputChar('i')
         );
 
         // 通常の英数モードでは一時入力モードを開始しない。
         assert_eq!(
-            route_character_input(
-                'G',
-                true,
-                InputMode::HalfWidthAlphanumeric,
-                false,
-            ),
+            route_character_input('G', true, InputMode::HalfWidthAlphanumeric, false,),
             EditAction::InputChar('G')
         );
     }
@@ -1504,20 +1605,67 @@ mod tests {
             None,
         );
 
-        assert_eq!(
-            route_dictionary_segment_navigation_key(VK_UP.0, true),
-            None,
-        );
+        assert_eq!(route_dictionary_segment_navigation_key(VK_UP.0, true), None,);
     }
 
     #[test]
     fn test_control_characters_are_not_treated_as_text() {
         assert!('\u{8}'.is_control()); // Backspace
-        assert!('\r'.is_control());   // Enter
-        assert!('\n'.is_control());   // 改行
-        assert!('\t'.is_control());   // Tab
+        assert!('\r'.is_control()); // Enter
+        assert!('\n'.is_control()); // 改行
+        assert!('\t'.is_control()); // Tab
 
         assert!(!'a'.is_control());
         assert!(!'1'.is_control());
+    }
+
+    #[test]
+    fn test_modifier_key_state_classification() {
+        // 修飾キーなし
+        let none = ModifierKeyState {
+            alt: false,
+            control: false,
+            shift: false,
+            left_win: false,
+            right_win: false,
+        };
+
+        assert!(!none.has_non_shift_blocking());
+        assert!(!none.has_blocking());
+
+        // Altのみ
+        let alt = ModifierKeyState { alt: true, ..none };
+
+        assert!(alt.has_non_shift_blocking());
+        assert!(alt.has_blocking());
+
+        // Shiftのみ
+        let shift = ModifierKeyState {
+            shift: true,
+            ..none
+        };
+
+        assert!(!shift.has_non_shift_blocking());
+        assert!(shift.has_blocking());
+
+        // Alt + Ctrl
+        let alt_ctrl = ModifierKeyState {
+            alt: true,
+            control: true,
+            ..none
+        };
+
+        assert!(alt_ctrl.has_non_shift_blocking());
+        assert!(alt_ctrl.has_blocking());
+
+        // Alt + Shift
+        let alt_shift = ModifierKeyState {
+            alt: true,
+            shift: true,
+            ..none
+        };
+
+        assert!(alt_shift.has_non_shift_blocking());
+        assert!(alt_shift.has_blocking());
     }
 }

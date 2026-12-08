@@ -1,6 +1,5 @@
 use crate::hiragana_table::HIRAGANA_TABLE;
 
-
 const VOWELS: [char; 5] = ['a', 'i', 'u', 'e', 'o']; // 母音
 const CONSONANTS: &str = "bcdfghjklmpqrstvwxyz"; // 「n」以外の子音
 
@@ -12,23 +11,23 @@ const ROMAJI_APOSTROPHE: char = '\''; // 「'」
 const KANA_N: &str = "ん"; // 「ん」
 const KANA_SMALL_TSU: &str = "っ"; // 「っ」
 
-
 /// ローマ字入力の変換結果
 #[derive(Debug, PartialEq, Eq)]
 pub enum HiraganaConversionResult {
     Pending, // 未変換
-    Converted { // 変換結果
-        kana: String, // ひらがな
+    Converted {
+        // 変換結果
+        kana: String,    // ひらがな
         consumed: usize, // 消費したローマ字の文字数
     },
     Invalid, // 無効な入力
 }
 
 /// ローマ字をひらがなに変換する
-/// 
+///
 /// 引数
 /// * `input`: ローマ字入力
-/// 
+///
 /// 戻り値
 /// * `HiraganaConversionResult`: 変換結果
 pub fn convert(input: &str) -> HiraganaConversionResult {
@@ -78,21 +77,21 @@ pub fn convert(input: &str) -> HiraganaConversionResult {
 }
 
 /// 「ん」の変換
-/// 
+///
 /// 引数
 /// * `input`: ローマ字入力
-/// 
+///
 /// 戻り値
 /// * `Option<usize>`: 「ん」に変換した場合に消費したローマ字の文字数
 fn convert_n(input: &str) -> Option<usize> {
     let mut chars = input.chars();
     let c1 = chars.next()?; // 1文字目（無ければ None を返して終了）
-    let c2 = chars.next();  // 2文字目（無ければ None）
+    let c2 = chars.next(); // 2文字目（無ければ None）
 
     // nn, xn, n' のパターン
-    if (c1 == ROMAJI_N && c2 == Some(ROMAJI_N)) ||
-       (c1 == ROMAJI_X && c2 == Some(ROMAJI_N)) ||
-       (c1 == ROMAJI_N && c2 == Some(ROMAJI_APOSTROPHE)) 
+    if (c1 == ROMAJI_N && c2 == Some(ROMAJI_N))
+        || (c1 == ROMAJI_X && c2 == Some(ROMAJI_N))
+        || (c1 == ROMAJI_N && c2 == Some(ROMAJI_APOSTROPHE))
     {
         return Some(2);
     }
@@ -100,7 +99,7 @@ fn convert_n(input: &str) -> Option<usize> {
     // 1文字目が 'n' の場合の判定
     if c1 == ROMAJI_N {
         match c2 {
-            None => return None, // "n" 1文字だけ
+            None => return None,                                            // "n" 1文字だけ
             Some(c) if VOWELS.contains(&c) || c == ROMAJI_Y => return None, // na, ni, nya などは保留
             _ => return Some(1), // それ以外 (子音や記号) は「ん」に確定
         }
@@ -110,10 +109,10 @@ fn convert_n(input: &str) -> Option<usize> {
 }
 
 /// 小さい「つ」の判定処理
-/// 
+///
 /// 引数
 /// * `input`: ローマ字入力
-/// 
+///
 /// 戻り値
 /// * `bool`: 小さい「つ」に変換できるかどうか
 fn is_sokuon(input: &str) -> bool {
@@ -130,7 +129,6 @@ fn is_sokuon(input: &str) -> bool {
     // 最初の2文字が同じ子音か (ただし 'n', 'w' は除く)
     c1 == c2 && c1 != ROMAJI_N && c1 != ROMAJI_W && CONSONANTS.contains(c1)
 }
-
 
 /// かな変換に関するテスト
 #[cfg(test)]
@@ -532,32 +530,8 @@ mod tests {
     #[test]
     fn test_pending_partial_input() {
         let cases = [
-            "k",
-            "ky",
-            "s",
-            "sh",
-            "t",
-            "ch",
-            "ts",
-            "n",
-            "h",
-            "f",
-            "m",
-            "y",
-            "r",
-            "w",
-            "g",
-            "z",
-            "d",
-            "b",
-            "p",
-            "v",
-            "x",
-            "l",
-            "q",
-            "wh",
-            "kw",
-            "gw",
+            "k", "ky", "s", "sh", "t", "ch", "ts", "n", "h", "f", "m", "y", "r", "w", "g", "z",
+            "d", "b", "p", "v", "x", "l", "q", "wh", "kw", "gw",
         ];
 
         for input in cases {

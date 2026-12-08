@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 
-
 /// 辞書ファイルのリスト
 const DICTIONARY_FILES: [&str; 11] = [
     "dictionary00.txt",
@@ -20,23 +19,22 @@ const DICTIONARY_FILES: [&str; 11] = [
     "mozcdic-ut.txt",
 ];
 
-const INVALID_INDEX: u32 = u32::MAX;  // 無効なインデックス
-
+const INVALID_INDEX: u32 = u32::MAX; // 無効なインデックス
 
 /// 辞書のエントリ
 #[derive(Debug)]
 struct Entry {
-    surface: String,  // 表層
-    left_id: u16, // 左文脈ID
-    right_id: u16, // 右文脈ID
-    cost: i32, // コスト
+    surface: String, // 表層
+    left_id: u16,    // 左文脈ID
+    right_id: u16,   // 右文脈ID
+    cost: i32,       // コスト
 }
 
 /// ビルド時にTrieを構築するためのノード
 struct BuildNode {
-    ch: char,  // このノードが担当する文字
-    children: BTreeMap<char, u32>,  // 子ノードのマップ。キーは文字、値はインデックス
-    candidates: Vec<Entry>,  // このノードが表す読みに対する候補のリスト
+    ch: char,                      // このノードが担当する文字
+    children: BTreeMap<char, u32>, // 子ノードのマップ。キーは文字、値はインデックス
+    candidates: Vec<Entry>,        // このノードが表す読みに対する候補のリスト
 }
 
 impl BuildNode {
@@ -52,19 +50,19 @@ impl BuildNode {
 
 /// バイナリへ出力するTrieノード
 struct SerializedTrieNode {
-    ch: u32,  // このノードが担当する文字（UTF-32コードユニット）
+    ch: u32,           // このノードが担当する文字（UTF-32コードユニット）
     first_child: u32,  // 先頭の子ノードのインデックス。なければINVALID_INDEX
-    next_sibling: u32,  // 次の兄弟ノードのインデックス。なければINVALID_INDEX
+    next_sibling: u32, // 次の兄弟ノードのインデックス。なければINVALID_INDEX
     entry_start: u32,  // このノードが表す読みに対する候補の開始インデックス
     entry_count: u32,  // このノードが表す読みに対する候補の数
 }
 
 /// usizeをu32へ安全に変換する。
-/// 
+///
 /// 引数
 /// * `value`: 変換対象のusize値
 /// * `description`: エラー発生時に表示される説明文字列
-/// 
+///
 /// 戻り値
 /// * `Ok(u32)`: 変換成功
 /// * `Err(io::Error)`: 変換失敗（値がu32の範囲を超えている場合）
@@ -99,20 +97,13 @@ fn main() -> io::Result<()> {
         for line in text.lines() {
             let mut fields = line.trim_end_matches('\r').split('\t');
 
-            let (
-                Some(reading),
-                Some(left_id),
-                Some(right_id),
-                Some(cost),
-                Some(surface),
-            ) = (
+            let (Some(reading), Some(left_id), Some(right_id), Some(cost), Some(surface)) = (
                 fields.next(),
                 fields.next(),
                 fields.next(),
                 fields.next(),
                 fields.next(),
-            )
-            else {
+            ) else {
                 continue;
             };
 
@@ -145,17 +136,13 @@ fn main() -> io::Result<()> {
         let mut node_index = 0usize;
 
         for ch in reading.chars() {
-            let next_index = if let Some(&existing) =
-                build_nodes[node_index].children.get(&ch)
-            {
+            let next_index = if let Some(&existing) = build_nodes[node_index].children.get(&ch) {
                 existing
             } else {
                 let new_index = to_u32(build_nodes.len(), "Trie node count")?;
 
                 build_nodes.push(BuildNode::new(ch));
-                build_nodes[node_index]
-                    .children
-                    .insert(ch, new_index);
+                build_nodes[node_index].children.insert(ch, new_index);
 
                 new_index
             };
@@ -244,8 +231,7 @@ fn main() -> io::Result<()> {
     // entry_count
     // Trie nodes
     // Dictionary entries
-    let output_path = PathBuf::from(env::var_os("OUT_DIR").unwrap())
-        .join("dictionary.bin");
+    let output_path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("dictionary.bin");
 
     let mut output = fs::File::create(output_path)?;
 
@@ -274,28 +260,25 @@ fn main() -> io::Result<()> {
 }
 
 /// 文字列を書き込む。
-/// 
+///
 /// 引数:
 /// * `output`: 出力先ファイル
 /// * `value`: 書き込む文字列
-/// 
+///
 /// 戻り値:
 /// * `Ok(())`: 正常終了
 /// * `Err(io::Error)`: エラー発生時
 fn write_string(output: &mut fs::File, value: &str) -> io::Result<()> {
-    write_u32(
-        output,
-        to_u32(value.len(), "String length")?,
-    )?;
+    write_u32(output, to_u32(value.len(), "String length")?)?;
     output.write_all(value.as_bytes())
 }
 
 /// u16を書き込む。
-/// 
+///
 /// 引数:
 /// * `output`: 出力先ファイル
 /// * `value`: 書き込むu16値
-/// 
+///
 /// 戻り値:
 /// * `Ok(())`: 正常終了
 /// * `Err(io::Error)`: エラー発生時
@@ -304,11 +287,11 @@ fn write_u16(output: &mut fs::File, value: u16) -> io::Result<()> {
 }
 
 /// u32を書き込む。
-/// 
+///
 /// 引数:
 /// * `output`: 出力先ファイル
 /// * `value`: 書き込むu32値
-/// 
+///
 /// 戻り値:
 /// * `Ok(())`: 正常終了
 /// * `Err(io::Error)`: エラー発生時
@@ -317,38 +300,61 @@ fn write_u32(output: &mut fs::File, value: u32) -> io::Result<()> {
 }
 
 /// 連接コストのテキストを実行時用バイナリへ変換する。
-/// 
+///
 /// 引数:
 /// * `dictionary_dir`: 辞書ディレクトリのパス
-/// 
+///
 /// 戻り値:
 /// * `Ok(usize)`: 連接コスト行列の次元数
 /// * `Err(io::Error)`: エラー発生時
 fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
     // id.defを読み込み、文脈IDの数を数える
-    let connection_path =
-        dictionary_dir.join("connection_single_column.txt");
+    let connection_path = dictionary_dir.join("connection_single_column.txt");
     let id_path = dictionary_dir.join("id.def");
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        connection_path.display()
-    );
+    println!("cargo:rerun-if-changed={}", connection_path.display());
     println!("cargo:rerun-if-changed={}", id_path.display());
 
-    // id.defの有効行数を数える
-    // 空行と、#で始まるコメント行は数えない
+    // id.defの文脈IDが0から連続していることを確認
     let id_file = fs::File::open(&id_path)?;
     let id_reader = BufReader::new(id_file);
     let mut id_count = 0usize;
 
-    for line in id_reader.lines() {
+    for (line_index, line) in id_reader.lines().enumerate() {
         let line = line?;
         let trimmed = line.trim();
 
-        if !trimmed.is_empty() && !trimmed.starts_with('#') {
-            id_count += 1;
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
         }
+
+        let id_token = trimmed.split_whitespace().next().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("missing context ID at id.def line {}", line_index + 1),
+            )
+        })?;
+
+        let id = id_token.parse::<usize>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid context ID at id.def line {}", line_index + 1),
+            )
+        })?;
+
+        if id != id_count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unexpected context ID: expected {}, actual {} at id.def line {}",
+                    id_count,
+                    id,
+                    line_index + 1
+                ),
+            ));
+        }
+
+        id_count += 1;
     }
 
     // 連接コストファイルを開き、先頭行から行列の次元を取得
@@ -382,9 +388,7 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
     if dimension != id_count {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "connection cost dimension mismatch: matrix={dimension}, id.def={id_count}"
-            ),
+            format!("connection cost dimension mismatch: matrix={dimension}, id.def={id_count}"),
         ));
     }
 
@@ -404,12 +408,8 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
 
     // 出力ファイルを作成
     let out_dir = PathBuf::from(
-        env::var_os("OUT_DIR").ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "OUT_DIR is not set",
-            )
-        })?,
+        env::var_os("OUT_DIR")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "OUT_DIR is not set"))?,
     );
 
     let output_path = out_dir.join("connection_costs.bin");
@@ -447,7 +447,9 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
     if actual_count != expected_count {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("connection cost count mismatch: expected {expected_count}, actual {actual_count}"),
+            format!(
+                "connection cost count mismatch: expected {expected_count}, actual {actual_count}"
+            ),
         ));
     }
 

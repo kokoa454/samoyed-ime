@@ -1,10 +1,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-
 const BINARY_MAGIC: &[u8; 8] = b"SMYTRI01"; // バイト列「SMYTRI01」
 const INVALID_INDEX: u32 = u32::MAX; // 無効なインデックス
-
 
 /// 辞書のエントリ
 #[derive(Debug, Clone)]
@@ -25,16 +23,16 @@ pub struct PrefixMatch<'input, 'dictionary> {
 /// Trieのノード
 #[derive(Debug, Clone)]
 struct TrieNode {
-    ch: char, // ノードが表す文字
-    first_child: u32, // 最初の子ノードのインデックス
+    ch: char,          // ノードが表す文字
+    first_child: u32,  // 最初の子ノードのインデックス
     next_sibling: u32, // 次の兄弟ノードのインデックス
-    entry_start: u32, // 候補エントリの開始位置
-    entry_count: u32, // 候補エントリの数
+    entry_start: u32,  // 候補エントリの開始位置
+    entry_count: u32,  // 候補エントリの数
 }
 
 impl TrieNode {
     /// ノードを生成する。
-    /// 
+    ///
     /// 引数:
     /// * `ch`: ノードが表す文字
     ///
@@ -54,8 +52,8 @@ impl TrieNode {
 /// 読みから候補を検索する辞書
 #[derive(Debug)]
 pub struct Dictionary {
-    nodes: Vec<TrieNode>, // Trieのノード
-    entries: Vec<DictEntry>, // 候補エントリ
+    nodes: Vec<TrieNode>,                                     // Trieのノード
+    entries: Vec<DictEntry>,                                  // 候補エントリ
     pending_entries: Option<HashMap<String, Vec<DictEntry>>>, // 変換中のエントリ
 }
 
@@ -84,16 +82,13 @@ impl Dictionary {
         static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
 
         DICTIONARY.get_or_init(|| {
-            Self::from_bytes(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/dictionary.bin"
-            )))
-            .expect("embedded dictionary is invalid")
+            Self::from_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/dictionary.bin")))
+                .expect("embedded dictionary is invalid")
         })
     }
 
     /// ビルド時生成バイナリから辞書を復元する。
-    /// 
+    ///
     /// 引数:
     /// * `bytes`: バイナリデータ
     ///
@@ -126,8 +121,7 @@ impl Dictionary {
 
         for _ in 0..node_count {
             let codepoint = reader.read_u32()?;
-            let ch = char::from_u32(codepoint)
-                .ok_or("invalid Trie node character")?;
+            let ch = char::from_u32(codepoint).ok_or("invalid Trie node character")?;
 
             nodes.push(TrieNode {
                 ch,
@@ -330,7 +324,7 @@ impl Dictionary {
     }
 
     /// 指定ノードから子ノードを探す。
-    /// 
+    ///
     /// 引数:
     /// * `parent_index`: 親ノードのインデックス
     /// * `ch`: 子ノードが表す文字
@@ -354,10 +348,10 @@ impl Dictionary {
     }
 
     /// 読み全体に対応するノードを探す。
-    /// 
+    ///
     /// 引数:
     /// * `reading`: 検索対象の読み
-    /// 
+    ///
     /// 戻り値:
     /// * `Option<u32>`: ノードのインデックス
     fn find_node(&self, reading: &str) -> Option<u32> {
@@ -371,16 +365,16 @@ impl Dictionary {
     }
 
     /// 子ノードを追加する。
-    /// 
+    ///
     /// 引数:
     /// * `parent_index`: 親ノードのインデックス
     /// * `ch`: 子ノードが表す文字
-    /// 
+    ///
     /// 戻り値:
     /// * `u32`: 新しく追加した子ノードのインデックス
     fn add_child(&mut self, parent_index: u32, ch: char) -> u32 {
-        let new_index = u32::try_from(self.nodes.len())
-            .expect("dictionary has too many Trie nodes");
+        let new_index =
+            u32::try_from(self.nodes.len()).expect("dictionary has too many Trie nodes");
 
         let first_child = self.nodes[parent_index as usize].first_child;
 
@@ -398,7 +392,7 @@ impl Dictionary {
     }
 
     /// 完成済みの候補群をTrieへ登録する。
-    /// 
+    ///
     /// 引数:
     /// * `reading`: 読み
     /// * `candidates`: 候補のリスト
@@ -413,15 +407,14 @@ impl Dictionary {
         }
 
         debug_assert_eq!(
-            self.nodes[node_index as usize].entry_count,
-            0,
+            self.nodes[node_index as usize].entry_count, 0,
             "duplicate reading should be checked before insertion"
         );
 
-        let entry_start = u32::try_from(self.entries.len())
-            .expect("dictionary has too many entries");
-        let entry_count = u32::try_from(candidates.len())
-            .expect("too many candidates for one reading");
+        let entry_start =
+            u32::try_from(self.entries.len()).expect("dictionary has too many entries");
+        let entry_count =
+            u32::try_from(candidates.len()).expect("too many candidates for one reading");
 
         self.entries.extend(candidates);
 
@@ -431,10 +424,10 @@ impl Dictionary {
     }
 
     /// 指定ノードに格納されている候補を取得する。
-    /// 
+    ///
     /// 引数:
     /// * `node_index`: ノードのインデックス
-    /// 
+    ///
     /// 戻り値:
     /// * `&[DictEntry]`: 候補のリスト
     fn candidates_at(&self, node_index: u32) -> &[DictEntry] {
@@ -447,10 +440,10 @@ impl Dictionary {
     }
 
     /// Trieの内容を、読みごとの候補マップへ複製する。
-    /// 
+    ///
     /// 引数:
     /// * `result`: 候補のマップ
-    /// 
+    ///
     /// 戻り値:
     /// * `HashMap<String, Vec<DictEntry>>`: 候補のマップ
     fn collect_entries_by_reading(&self) -> HashMap<String, Vec<DictEntry>> {
@@ -463,12 +456,12 @@ impl Dictionary {
     }
 
     /// ノード以下の登録済み候補を再帰的に収集する。
-    /// 
+    ///
     /// 引数:
     /// * `node_index`: ノードのインデックス
     /// * `path`: 現在のパス
     /// * `result`: 候補のマップ
-    /// 
+    ///
     /// 戻り値:
     /// * `HashMap<String, Vec<DictEntry>>`: 候補のマップ
     fn collect_node_entries(
@@ -480,10 +473,7 @@ impl Dictionary {
         let node = &self.nodes[node_index as usize];
 
         if node.entry_count > 0 {
-            result.insert(
-                path.clone(),
-                self.candidates_at(node_index).to_vec(),
-            );
+            result.insert(path.clone(), self.candidates_at(node_index).to_vec());
         }
 
         let mut child_index = node.first_child;
@@ -512,17 +502,14 @@ struct BinaryReader<'a> {
 impl<'a> BinaryReader<'a> {
     /// コンストラクタ。
     fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            position: 0,
-        }
+        Self { bytes, position: 0 }
     }
 
     /// 指定バイト数を読み込む。
-    /// 
+    ///
     /// 引数:
     /// * `length`: 読み込むバイト数
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<&'a [u8], &'static str>`: 読み込んだバイト列
     fn read_exact(&mut self, length: usize) -> Result<&'a [u8], &'static str> {
@@ -542,44 +529,37 @@ impl<'a> BinaryReader<'a> {
     }
 
     /// u16を読み込む。
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<u16, &'static str>`: 読み込んだu16
     fn read_u16(&mut self) -> Result<u16, &'static str> {
-        Ok(u16::from_le_bytes(
-            self.read_exact(2)?.try_into().unwrap(),
-        ))
+        Ok(u16::from_le_bytes(self.read_exact(2)?.try_into().unwrap()))
     }
 
     /// u32を読み込む。
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<u32, &'static str>`: 読み込んだu32
     fn read_u32(&mut self) -> Result<u32, &'static str> {
-        Ok(u32::from_le_bytes(
-            self.read_exact(4)?.try_into().unwrap(),
-        ))
+        Ok(u32::from_le_bytes(self.read_exact(4)?.try_into().unwrap()))
     }
 
     /// i32を読み込む。
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<i32, &'static str>`: 読み込んだi32
     fn read_i32(&mut self) -> Result<i32, &'static str> {
-        Ok(i32::from_le_bytes(
-            self.read_exact(4)?.try_into().unwrap(),
-        ))
+        Ok(i32::from_le_bytes(self.read_exact(4)?.try_into().unwrap()))
     }
 
     /// 文字列を読み込む。
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<String, &'static str>`: 読み込んだ文字列
     fn read_string(&mut self) -> Result<String, &'static str> {
         let length = self.read_u32()? as usize;
 
-        String::from_utf8(self.read_exact(length)?.to_vec())
-            .map_err(|_| "invalid UTF-8")
+        String::from_utf8(self.read_exact(length)?.to_vec()).map_err(|_| "invalid UTF-8")
     }
 
     /// 読み込み位置が末尾かどうかを返す。
@@ -662,8 +642,7 @@ mod tests {
         dictionary.finish();
 
         let matches = dictionary.common_prefix_search("きょうはいい");
-        let readings: Vec<&str> =
-            matches.iter().map(|item| item.reading).collect();
+        let readings: Vec<&str> = matches.iter().map(|item| item.reading).collect();
 
         assert_eq!(readings, vec!["きょ", "きょう", "きょうは"]);
         assert_eq!(matches[1].candidates[0].surface, "今日");

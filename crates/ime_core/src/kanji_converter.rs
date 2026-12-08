@@ -1,5 +1,5 @@
 use crate::dictionary::{DictEntry, Dictionary};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 単語間の連接コストを提供する。
 ///
@@ -18,11 +18,7 @@ use std::collections::HashMap;
 pub trait ConnectionCostProvider {
     fn start_cost(&self, left_id: u16) -> Option<i32>;
 
-    fn transition_cost(
-        &self,
-        previous_right_id: u16,
-        next_left_id: u16,
-    ) -> Option<i32>;
+    fn transition_cost(&self, previous_right_id: u16, next_left_id: u16) -> Option<i32>;
 
     fn end_cost(&self, right_id: u16) -> Option<i32>;
 }
@@ -30,21 +26,21 @@ pub trait ConnectionCostProvider {
 /// かな漢字変換の候補
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KanjiCandidate {
-    pub surface: String, // 表層形
-    pub left_id: u16, // 左ID
-    pub right_id: u16, // 右ID
-    pub word_cost: i32, // 単語コスト
+    pub surface: String,      // 表層形
+    pub left_id: u16,         // 左ID
+    pub right_id: u16,        // 右ID
+    pub word_cost: i32,       // 単語コスト
     pub contextual_cost: i64, // 文脈コスト
 }
 
 /// 変換結果の1文節
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversionSegment {
-    pub reading: String, // 読み
-    pub start: usize, // 開始位置
-    pub end: usize, // 終了位置
+    pub reading: String,                 // 読み
+    pub start: usize,                    // 開始位置
+    pub end: usize,                      // 終了位置
     pub candidates: Vec<KanjiCandidate>, // 変換候補
-    pub selected_index: usize, // 選択中の候補インデックス
+    pub selected_index: usize,           // 選択中の候補インデックス
 }
 
 impl ConversionSegment {
@@ -61,9 +57,9 @@ impl ConversionSegment {
 /// かな漢字変換の結果
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KanjiConversionResult {
-    pub reading: String, // 読み
+    pub reading: String,                  // 読み
     pub segments: Vec<ConversionSegment>, // 文節
-    pub total_cost: i64, // 累積コスト
+    pub total_cost: i64,                  // 累積コスト
 }
 
 impl KanjiConversionResult {
@@ -93,27 +89,31 @@ pub enum KanjiConversionError {
 /// ラティス上の単語候補
 #[derive(Debug, Clone)]
 struct LatticeNode {
-    start: usize, // 開始位置（文字数）
-    end: usize, // 終了位置（文字数）
-    reading: String, // 読み
-    entry: DictEntry, // 辞書エントリ
+    start: usize,                  // 開始位置（文字数）
+    end: usize,                    // 終了位置（文字数）
+    reading: String,               // 読み
+    entry: DictEntry,              // 辞書エントリ
     best_prefix_cost: Option<i64>, // 文頭からこの候補までの最小コスト
-    previous: Option<usize>, // 最小コスト経路で直前に選ばれた候補のインデックス
+    previous: Option<usize>,       // 最小コスト経路で直前に選ばれた候補のインデックス
     best_suffix_cost: Option<i64>, // この候補の後ろから文末までの最小コスト
+}
+
+/// ラティス上の候補に到達する経路
+#[derive(Debug, Clone, Copy)]
+struct PrefixPathState {
+    cost: i64,                        // 文頭から現在の候補までの累積コスト
+    previous: Option<(usize, usize)>, // 直前のノードと、そのノードの経路順位
 }
 
 /// かな漢字変換器
 pub struct KanjiConverter<'a, C> {
     dictionary: &'a Dictionary, // 辞書
-    connection_costs: &'a C, // 连接コスト
+    connection_costs: &'a C,    // 连接コスト
 }
 
 impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
     /// コンストラクタ。
-    pub fn new(
-        dictionary: &'a Dictionary,
-        connection_costs: &'a C,
-    ) -> Self {
+    pub fn new(dictionary: &'a Dictionary, connection_costs: &'a C) -> Self {
         Self {
             dictionary,
             connection_costs,
@@ -128,23 +128,54 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
     /// 戻り値
     /// * `KanjiConversionResult`: 変換結果
     /// * `KanjiConversionError::NoPath`: 変換結果が存在しない
-    pub fn convert(
-        &self,
-        reading: &str,
-    ) -> Result<KanjiConversionResult, KanjiConversionError> {
+    pub fn convert(&self, reading: &str) -> Result<KanjiConversionResult, KanjiConversionError> {
         match self.convert_contiguous(reading) {
             Ok(result) => Ok(result),
-            Err(KanjiConversionError::NoPath) => {
-                self.convert_with_passthrough(reading)
+            Err(KanjiConversionError::NoPath) => self.convert_with_passthrough(reading),
+        }
+    }
+
+    /// 読みを複数の変換経路へ変換する。
+    ///
+    /// 引数:
+    /// * `reading`: 変換する文字列
+    /// * `limit`: 取得する変換経路の最大数
+    ///
+    /// 戻り値:
+    /// * `Ok(Vec<KanjiConversionResult>)`: コスト順の変換結果
+    /// * `Err(KanjiConversionError::NoPath)`: 完全な変換経路が存在しない
+    pub fn convert_nbest(
+        &self,
+        reading: &str,
+        limit: usize,
+    ) -> Result<Vec<KanjiConversionResult>, KanjiConversionError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        if reading.is_empty() {
+            return Ok(vec![KanjiConversionResult {
+                reading: String::new(),
+                segments: Vec::new(),
+                total_cost: 0,
+            }]);
+        }
+
+        match self.convert_nbest_contiguous(reading, limit) {
+            Ok(results) if !results.is_empty() => Ok(results),
+
+            Ok(_) | Err(KanjiConversionError::NoPath) => {
+                let result = self.convert_with_passthrough(reading)?;
+                Ok(vec![result])
             }
         }
     }
 
     /// 連続する数字の文節を1つに統合する。
-    /// 
+    ///
     /// 引数:
     /// * `segments`: 文節のベクタ
-    /// 
+    ///
     /// 戻り値:
     /// * `Result<Vec<ConversionSegment>, KanjiConversionError>`: 統合された文節のベクタ
     fn merge_consecutive_numeric_segments(
@@ -176,10 +207,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                 let current = &segments[index];
 
                 let current_is_numeric = !current.reading.is_empty()
-                    && current
-                        .reading
-                        .chars()
-                        .all(|ch| ch.is_ascii_digit());
+                    && current.reading.chars().all(|ch| ch.is_ascii_digit());
 
                 if !current_is_numeric || previous.end != current.start {
                     break;
@@ -220,10 +248,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
 
                     let connection_cost = self
                         .connection_costs
-                        .transition_cost(
-                            previous_candidate.right_id,
-                            candidate.left_id,
-                        )
+                        .transition_cost(previous_candidate.right_id, candidate.left_id)
                         .ok_or(KanjiConversionError::NoPath)?;
 
                     combined_word_cost = combined_word_cost
@@ -236,8 +261,8 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                     .ok_or(KanjiConversionError::NoPath)?;
             }
 
-            let combined_word_cost = i32::try_from(combined_word_cost)
-                .map_err(|_| KanjiConversionError::NoPath)?;
+            let combined_word_cost =
+                i32::try_from(combined_word_cost).map_err(|_| KanjiConversionError::NoPath)?;
 
             // 元の数字をそのまま維持
             let reading: String = group
@@ -355,14 +380,11 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                     }
                 } else {
                     for &previous_index in &nodes_by_end[start] {
-                        let Some(previous_cost) =
-                            nodes[previous_index].best_prefix_cost
-                        else {
+                        let Some(previous_cost) = nodes[previous_index].best_prefix_cost else {
                             continue;
                         };
 
-                        let previous_right_id =
-                            nodes[previous_index].entry.right_id;
+                        let previous_right_id = nodes[previous_index].entry.right_id;
 
                         let Some(connection_cost) = self
                             .connection_costs
@@ -401,21 +423,15 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                 let mut best_cost: Option<i64> = None;
 
                 if end == char_count {
-                    best_cost = self
-                        .connection_costs
-                        .end_cost(right_id)
-                        .map(i64::from);
+                    best_cost = self.connection_costs.end_cost(right_id).map(i64::from);
                 } else {
                     for &next_index in &nodes_by_start[end] {
-                        let Some(suffix_cost) =
-                            nodes[next_index].best_suffix_cost
-                        else {
+                        let Some(suffix_cost) = nodes[next_index].best_suffix_cost else {
                             continue;
                         };
 
                         let next_left_id = nodes[next_index].entry.left_id;
-                        let next_word_cost =
-                            i64::from(nodes[next_index].entry.cost);
+                        let next_word_cost = i64::from(nodes[next_index].entry.cost);
 
                         let Some(connection_cost) = self
                             .connection_costs
@@ -506,8 +522,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                     continue;
                 };
 
-                let Some(contextual_cost) = prefix_cost.checked_add(suffix_cost)
-                else {
+                let Some(contextual_cost) = prefix_cost.checked_add(suffix_cost) else {
                     continue;
                 };
 
@@ -533,9 +548,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
 
             let selected_index = candidates
                 .iter()
-                .position(|(node_index, _)| {
-                    *node_index == selected_node_index
-                })
+                .position(|(node_index, _)| *node_index == selected_node_index)
                 .ok_or(KanjiConversionError::NoPath)?;
 
             segments.push(ConversionSegment {
@@ -559,118 +572,477 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
         })
     }
 
-    /// 数字・記号などを保持しながら、文章を部分ごとに変換する
-fn convert_with_passthrough(
-    &self,
-    reading: &str,
-) -> Result<KanjiConversionResult, KanjiConversionError> {
-    if !reading.chars().any(Self::is_passthrough_char) {
-        return Err(KanjiConversionError::NoPath);
-    }
-
-    // UTF-8バイト位置と文字位置を両方保持する
-    // Stringのスライスはバイト位置、文節の範囲は文字位置を使う
-    let char_count = reading.chars().count();
-
-    // (保持する部分か, 開始バイト, 終了バイト, 開始文字位置, 終了文字位置)
-    let mut chunks: Vec<(bool, usize, usize, usize, usize)> =
-        Vec::new();
-
-    let first_char = reading
-        .chars()
-        .next()
-        .ok_or(KanjiConversionError::NoPath)?;
-
-    let mut chunk_byte_start = 0;
-    let mut chunk_char_start = 0;
-    let mut chunk_is_passthrough =
-        Self::is_passthrough_char(first_char);
-
-    for (char_index, (byte_index, ch)) in
-        reading.char_indices().enumerate().skip(1)
-    {
-        let is_passthrough = Self::is_passthrough_char(ch);
-
-        if is_passthrough != chunk_is_passthrough {
-            chunks.push((
-                chunk_is_passthrough,
-                chunk_byte_start,
-                byte_index,
-                chunk_char_start,
-                char_index,
-            ));
-
-            chunk_byte_start = byte_index;
-            chunk_char_start = char_index;
-            chunk_is_passthrough = is_passthrough;
+    /// 読みを複数の文節分割経路へ変換する。
+    /// 各ラティスノードについて上位limit個の経路を保持する。
+    ///
+    /// 引数:
+    /// * `reading`: 変換する文字列
+    /// * `limit`: 取得する変換経路の最大数
+    ///
+    /// 戻り値:
+    /// * `Ok(Vec<KanjiConversionResult>)`: コスト順の変換結果
+    /// * `Err(KanjiConversionError::NoPath)`: 完全な経路が存在しない
+    fn convert_nbest_contiguous(
+        &self,
+        reading: &str,
+        limit: usize,
+    ) -> Result<Vec<KanjiConversionResult>, KanjiConversionError> {
+        if reading.is_empty() {
+            return Ok(vec![KanjiConversionResult {
+                reading: String::new(),
+                segments: Vec::new(),
+                total_cost: 0,
+            }]);
         }
-    }
 
-    chunks.push((
-        chunk_is_passthrough,
-        chunk_byte_start,
-        reading.len(),
-        chunk_char_start,
-        char_count,
-    ));
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
 
-    let mut segments = Vec::new();
-    let mut total_cost = 0_i64;
+        // 文字位置とUTF-8バイト位置の対応を作る
+        let byte_offsets: Vec<usize> = reading
+            .char_indices()
+            .map(|(byte_index, _)| byte_index)
+            .chain(std::iter::once(reading.len()))
+            .collect();
 
-    for (
-        is_passthrough,
-        byte_start,
-        byte_end,
-        char_start,
-        char_end,
-    ) in chunks
-    {
-        let chunk = &reading[byte_start..byte_end];
+        let char_count = byte_offsets.len() - 1;
 
-        if is_passthrough {
-            // 保持する部分も、現在の結果型で出力できるように候補を1つ持つ文節として表現
-            // この文節はViterbiの接続計算には参加しない
-            segments.push(ConversionSegment {
-                reading: chunk.to_owned(),
-                start: char_start,
-                end: char_end,
-                candidates: vec![KanjiCandidate {
-                    surface: chunk.to_owned(),
-                    left_id: 0,
-                    right_id: 0,
-                    word_cost: 0,
-                    contextual_cost: 0,
-                }],
-                selected_index: 0,
+        // 各候補をラティスのノードとして登録する
+        let mut nodes = Vec::<LatticeNode>::new();
+        let mut nodes_by_start = vec![Vec::<usize>::new(); char_count + 1];
+        let mut nodes_by_end = vec![Vec::<usize>::new(); char_count + 1];
+
+        for start in 0..char_count {
+            let suffix = &reading[byte_offsets[start]..];
+
+            for prefix_match in self.dictionary.common_prefix_search(suffix) {
+                let matched_length = prefix_match.reading.chars().count();
+
+                if matched_length == 0 {
+                    continue;
+                }
+
+                let end = start + matched_length;
+
+                if end > char_count {
+                    continue;
+                }
+
+                for entry in prefix_match.candidates {
+                    let node_index = nodes.len();
+
+                    nodes.push(LatticeNode {
+                        start,
+                        end,
+                        reading: prefix_match.reading.to_string(),
+                        entry: entry.clone(),
+                        best_prefix_cost: None,
+                        previous: None,
+                        best_suffix_cost: None,
+                    });
+
+                    nodes_by_start[start].push(node_index);
+                    nodes_by_end[end].push(node_index);
+                }
+            }
+        }
+
+        if nodes.is_empty() {
+            return Err(KanjiConversionError::NoPath);
+        }
+
+        // 各ノードに到達する上位limit個の経路を保持する
+        let mut prefix_paths = vec![Vec::<PrefixPathState>::new(); nodes.len()];
+
+        // 前向きN-best Viterbi探索
+        for start in 0..char_count {
+            for &node_index in &nodes_by_start[start] {
+                let left_id = nodes[node_index].entry.left_id;
+                let word_cost = i64::from(nodes[node_index].entry.cost);
+
+                let mut paths = Vec::<PrefixPathState>::new();
+
+                if start == 0 {
+                    // 文頭からの接続
+                    if let Some(start_cost) = self.connection_costs.start_cost(left_id) {
+                        if let Some(cost) = i64::from(start_cost).checked_add(word_cost) {
+                            paths.push(PrefixPathState {
+                                cost,
+                                previous: None,
+                            });
+                        }
+                    }
+                } else {
+                    // 直前の位置で終了する全候補から経路を引き継ぐ
+                    for &previous_index in &nodes_by_end[start] {
+                        let previous_right_id = nodes[previous_index].entry.right_id;
+
+                        let Some(connection_cost) = self
+                            .connection_costs
+                            .transition_cost(previous_right_id, left_id)
+                        else {
+                            continue;
+                        };
+
+                        // 直前の候補が保持する上位経路をすべて評価する
+                        for (previous_rank, previous_path) in
+                            prefix_paths[previous_index].iter().enumerate()
+                        {
+                            let Some(cost) = previous_path
+                                .cost
+                                .checked_add(i64::from(connection_cost))
+                                .and_then(|value| value.checked_add(word_cost))
+                            else {
+                                continue;
+                            };
+
+                            paths.push(PrefixPathState {
+                                cost,
+                                previous: Some((previous_index, previous_rank)),
+                            });
+                        }
+                    }
+                }
+
+                // 累積コストが小さい経路を優先する
+                // 同点の場合は直前のノードと経路順位で順序を固定する
+                paths.sort_by(|left, right| {
+                    left.cost
+                        .cmp(&right.cost)
+                        .then_with(|| left.previous.cmp(&right.previous))
+                });
+
+                // 各ノードにつき上位limit個だけ保持する
+                paths.truncate(limit);
+
+                // 既存の候補ランキング処理でも利用するため、最良経路のコストをLatticeNodeへ保存する
+                nodes[node_index].best_prefix_cost = paths.first().map(|path| path.cost);
+
+                nodes[node_index].previous = paths
+                    .first()
+                    .and_then(|path| path.previous.map(|(index, _)| index));
+
+                prefix_paths[node_index] = paths;
+            }
+        }
+
+        // 後ろ向きの最小コスト計算
+        // 既存の候補ランキング処理と同じ計算を行う
+        for start in (0..char_count).rev() {
+            for &node_index in &nodes_by_start[start] {
+                let end = nodes[node_index].end;
+                let right_id = nodes[node_index].entry.right_id;
+
+                let mut best_cost: Option<i64> = None;
+
+                if end == char_count {
+                    best_cost = self.connection_costs.end_cost(right_id).map(i64::from);
+                } else {
+                    for &next_index in &nodes_by_start[end] {
+                        let Some(suffix_cost) = nodes[next_index].best_suffix_cost else {
+                            continue;
+                        };
+
+                        let next_left_id = nodes[next_index].entry.left_id;
+                        let next_word_cost = i64::from(nodes[next_index].entry.cost);
+
+                        let Some(connection_cost) = self
+                            .connection_costs
+                            .transition_cost(right_id, next_left_id)
+                        else {
+                            continue;
+                        };
+
+                        let Some(candidate_cost) = i64::from(connection_cost)
+                            .checked_add(next_word_cost)
+                            .and_then(|cost| cost.checked_add(suffix_cost))
+                        else {
+                            continue;
+                        };
+
+                        if best_cost.map_or(true, |cost| candidate_cost < cost) {
+                            best_cost = Some(candidate_cost);
+                        }
+                    }
+                }
+
+                nodes[node_index].best_suffix_cost = best_cost;
+            }
+        }
+
+        // 文末まで到達できるすべての経路を集める
+        // (総コスト, 最終ノード, 最終ノード内の経路順位)
+        let mut final_paths = Vec::<(i64, usize, usize)>::new();
+
+        for &node_index in &nodes_by_end[char_count] {
+            let Some(end_cost) = self
+                .connection_costs
+                .end_cost(nodes[node_index].entry.right_id)
+                .map(i64::from)
+            else {
+                continue;
+            };
+
+            for (rank, prefix_path) in prefix_paths[node_index].iter().enumerate() {
+                let Some(total_cost) = prefix_path.cost.checked_add(end_cost) else {
+                    continue;
+                };
+
+                final_paths.push((total_cost, node_index, rank));
+            }
+        }
+
+        // 総コストの小さい経路から処理する
+        final_paths.sort_by_key(|&(cost, node_index, rank)| (cost, node_index, rank));
+
+        if final_paths.is_empty() {
+            return Err(KanjiConversionError::NoPath);
+        }
+
+        let mut results = Vec::<KanjiConversionResult>::new();
+
+        // 最終的な変換結果が重複しないようにする
+        let mut seen_paths = HashSet::<Vec<(usize, usize, String, String)>>::new();
+
+        for (total_cost, final_node, final_rank) in final_paths {
+            // (ノード番号, そのノード内の経路順位) を使って経路を復元
+            let mut path = Vec::<usize>::new();
+            let mut current = (final_node, final_rank);
+
+            loop {
+                path.push(current.0);
+
+                let previous = prefix_paths
+                    .get(current.0)
+                    .and_then(|paths| paths.get(current.1))
+                    .ok_or(KanjiConversionError::NoPath)?
+                    .previous;
+
+                match previous {
+                    Some(previous_state) => {
+                        current = previous_state;
+                    }
+                    None => break,
+                }
+            }
+
+            path.reverse();
+
+            // 復元した経路から文節列を生成する
+            let mut segments = Vec::with_capacity(path.len());
+
+            for &selected_node_index in &path {
+                let selected_node = &nodes[selected_node_index];
+                let start = selected_node.start;
+                let end = selected_node.end;
+
+                let mut candidates: Vec<(usize, KanjiCandidate)> = Vec::new();
+
+                // 同じ読み範囲にある候補を収集する
+                for &candidate_node_index in &nodes_by_start[start] {
+                    let candidate_node = &nodes[candidate_node_index];
+
+                    if candidate_node.end != end {
+                        continue;
+                    }
+
+                    let (Some(prefix_cost), Some(suffix_cost)) = (
+                        candidate_node.best_prefix_cost,
+                        candidate_node.best_suffix_cost,
+                    ) else {
+                        continue;
+                    };
+
+                    let Some(contextual_cost) = prefix_cost.checked_add(suffix_cost) else {
+                        continue;
+                    };
+
+                    candidates.push((
+                        candidate_node_index,
+                        KanjiCandidate {
+                            surface: candidate_node.entry.surface.clone(),
+                            left_id: candidate_node.entry.left_id,
+                            right_id: candidate_node.entry.right_id,
+                            word_cost: candidate_node.entry.cost,
+                            contextual_cost,
+                        },
+                    ));
+                }
+
+                // 文脈を考慮したコスト順に候補を並べる
+                candidates.sort_by(|(left_index, left), (right_index, right)| {
+                    left.contextual_cost
+                        .cmp(&right.contextual_cost)
+                        .then_with(|| left.word_cost.cmp(&right.word_cost))
+                        .then_with(|| left.surface.cmp(&right.surface))
+                        .then_with(|| left_index.cmp(right_index))
+                });
+
+                // この経路で選択された候補の位置を取得する
+                let selected_index = candidates
+                    .iter()
+                    .position(|(node_index, _)| *node_index == selected_node_index)
+                    .ok_or(KanjiConversionError::NoPath)?;
+
+                segments.push(ConversionSegment {
+                    reading: selected_node.reading.clone(),
+                    start,
+                    end,
+                    candidates: candidates
+                        .into_iter()
+                        .map(|(_, candidate)| candidate)
+                        .collect(),
+                    selected_index,
+                });
+            }
+
+            // 連続する数字の文節を統合する
+            let segments = self.merge_consecutive_numeric_segments(segments)?;
+
+            // 選択候補・文節境界が同じ結果は重複として扱う
+            let signature: Vec<(usize, usize, String, String)> = segments
+                .iter()
+                .map(|segment| {
+                    let candidate = segment
+                        .selected_candidate()
+                        .ok_or(KanjiConversionError::NoPath)?;
+
+                    Ok((
+                        segment.start,
+                        segment.end,
+                        segment.reading.clone(),
+                        candidate.surface.clone(),
+                    ))
+                })
+                .collect::<Result<_, KanjiConversionError>>()?;
+
+            if !seen_paths.insert(signature) {
+                continue;
+            }
+
+            results.push(KanjiConversionResult {
+                reading: reading.to_owned(),
+                segments,
+                total_cost,
             });
-        } else {
-            // 日本語部分は、既存のViterbi探索を使う
-            let mut result = self.convert_contiguous(chunk)?;
 
-            if !Self::has_sufficient_lexical_coverage(chunk, &result) {
-                return Err(KanjiConversionError::NoPath);
+            if results.len() >= limit {
+                break;
             }
-
-            total_cost = total_cost
-                .checked_add(result.total_cost)
-                .ok_or(KanjiConversionError::NoPath)?;
-
-            // 各部分のローカルな範囲を、元の文章の範囲に直す
-            for segment in &mut result.segments {
-                segment.start += char_start;
-                segment.end += char_start;
-            }
-
-            segments.extend(result.segments);
         }
+
+        if results.is_empty() {
+            return Err(KanjiConversionError::NoPath);
+        }
+
+        Ok(results)
     }
 
-    Ok(KanjiConversionResult {
-        reading: reading.to_owned(),
-        segments,
-        total_cost,
-    })
-}
+    /// 数字・記号などを保持しながら、文章を部分ごとに変換する。
+    ///
+    /// 引数:
+    /// * `reading`: 変換する文字列
+    ///
+    /// 戻り値:
+    /// * `(KanjiConversionResult, KanjiConversionError)`: 変換結果
+    fn convert_with_passthrough(
+        &self,
+        reading: &str,
+    ) -> Result<KanjiConversionResult, KanjiConversionError> {
+        if !reading.chars().any(Self::is_passthrough_char) {
+            return Err(KanjiConversionError::NoPath);
+        }
+
+        // UTF-8バイト位置と文字位置を両方保持する
+        // Stringのスライスはバイト位置、文節の範囲は文字位置を使う
+        let char_count = reading.chars().count();
+
+        // (保持する部分か, 開始バイト, 終了バイト, 開始文字位置, 終了文字位置)
+        let mut chunks: Vec<(bool, usize, usize, usize, usize)> = Vec::new();
+
+        let first_char = reading.chars().next().ok_or(KanjiConversionError::NoPath)?;
+
+        let mut chunk_byte_start = 0;
+        let mut chunk_char_start = 0;
+        let mut chunk_is_passthrough = Self::is_passthrough_char(first_char);
+
+        for (char_index, (byte_index, ch)) in reading.char_indices().enumerate().skip(1) {
+            let is_passthrough = Self::is_passthrough_char(ch);
+
+            if is_passthrough != chunk_is_passthrough {
+                chunks.push((
+                    chunk_is_passthrough,
+                    chunk_byte_start,
+                    byte_index,
+                    chunk_char_start,
+                    char_index,
+                ));
+
+                chunk_byte_start = byte_index;
+                chunk_char_start = char_index;
+                chunk_is_passthrough = is_passthrough;
+            }
+        }
+
+        chunks.push((
+            chunk_is_passthrough,
+            chunk_byte_start,
+            reading.len(),
+            chunk_char_start,
+            char_count,
+        ));
+
+        let mut segments = Vec::new();
+        let mut total_cost = 0_i64;
+
+        for (is_passthrough, byte_start, byte_end, char_start, char_end) in chunks {
+            let chunk = &reading[byte_start..byte_end];
+
+            if is_passthrough {
+                // 保持する部分も、現在の結果型で出力できるように候補を1つ持つ文節として表現
+                // この文節はViterbiの接続計算には参加しない
+                segments.push(ConversionSegment {
+                    reading: chunk.to_owned(),
+                    start: char_start,
+                    end: char_end,
+                    candidates: vec![KanjiCandidate {
+                        surface: chunk.to_owned(),
+                        left_id: 0,
+                        right_id: 0,
+                        word_cost: 0,
+                        contextual_cost: 0,
+                    }],
+                    selected_index: 0,
+                });
+            } else {
+                // 日本語部分は、既存のViterbi探索を使う
+                let mut result = self.convert_contiguous(chunk)?;
+
+                if !Self::has_sufficient_lexical_coverage(chunk, &result) {
+                    return Err(KanjiConversionError::NoPath);
+                }
+
+                total_cost = total_cost
+                    .checked_add(result.total_cost)
+                    .ok_or(KanjiConversionError::NoPath)?;
+
+                // 各部分のローカルな範囲を、元の文章の範囲に直す
+                for segment in &mut result.segments {
+                    segment.start += char_start;
+                    segment.end += char_start;
+                }
+
+                segments.extend(result.segments);
+            }
+        }
+
+        Ok(KanjiConversionResult {
+            reading: reading.to_owned(),
+            segments,
+            total_cost,
+        })
+    }
 
     /// 通常の辞書変換をせず、そのまま保持する文字を判定する。
     ///
@@ -716,10 +1088,7 @@ fn convert_with_passthrough(
     ///
     /// 戻り値:
     /// * `bool`: `true` なら十分なカバレッジがある、`false` なら不十分
-    fn has_sufficient_lexical_coverage(
-        input: &str,
-        result: &KanjiConversionResult,
-    ) -> bool {
+    fn has_sufficient_lexical_coverage(input: &str, result: &KanjiConversionResult) -> bool {
         let chars: Vec<char> = input.chars().collect();
         let total_chars = chars.len();
 
@@ -781,11 +1150,7 @@ mod tests {
             Some(*self.start_costs.get(&left_id).unwrap_or(&0))
         }
 
-        fn transition_cost(
-            &self,
-            previous_right_id: u16,
-            next_left_id: u16,
-        ) -> Option<i32> {
+        fn transition_cost(&self, previous_right_id: u16, next_left_id: u16) -> Option<i32> {
             let key = (previous_right_id, next_left_id);
 
             if self.unavailable_transitions.contains(&key) {
@@ -809,6 +1174,98 @@ mod tests {
         dictionary.load_tsv(text);
         dictionary.finish();
         dictionary
+    }
+
+    fn score_exact_path<C: ConnectionCostProvider>(
+        dictionary: &Dictionary,
+        connection_costs: &C,
+        readings: &[&str],
+        surfaces: &[&str],
+    ) -> Option<i64> {
+        if readings.is_empty() || readings.len() != surfaces.len() {
+            return None;
+        }
+
+        let entries: Vec<&[DictEntry]> = readings
+            .iter()
+            .map(|reading| dictionary.lookup(reading))
+            .collect();
+
+        // (現在の文節に対応する辞書エントリのインデックス, 累積コスト)
+        let mut states = Vec::<(usize, i64)>::new();
+
+        // 最初の文節を初期化する
+        for (index, entry) in entries[0].iter().enumerate() {
+            if entry.surface != surfaces[0] {
+                continue;
+            }
+
+            let start_cost = connection_costs.start_cost(entry.left_id)?;
+
+            let cost = i64::from(start_cost).checked_add(i64::from(entry.cost))?;
+
+            states.push((index, cost));
+        }
+
+        if states.is_empty() {
+            return None;
+        }
+
+        // 2番目以降の文節を順番に評価する
+        for segment_index in 1..readings.len() {
+            let mut next_states = Vec::<(usize, i64)>::new();
+
+            for (current_index, current_entry) in entries[segment_index].iter().enumerate() {
+                if current_entry.surface != surfaces[segment_index] {
+                    continue;
+                }
+
+                let mut best_cost: Option<i64> = None;
+
+                for &(previous_index, previous_cost) in &states {
+                    let previous_entry = &entries[segment_index - 1][previous_index];
+
+                    let Some(connection_cost) = connection_costs
+                        .transition_cost(previous_entry.right_id, current_entry.left_id)
+                    else {
+                        continue;
+                    };
+
+                    let Some(cost) = previous_cost
+                        .checked_add(i64::from(connection_cost))
+                        .and_then(|value| value.checked_add(i64::from(current_entry.cost)))
+                    else {
+                        continue;
+                    };
+
+                    if best_cost.map_or(true, |best| cost < best) {
+                        best_cost = Some(cost);
+                    }
+                }
+
+                if let Some(cost) = best_cost {
+                    next_states.push((current_index, cost));
+                }
+            }
+
+            states = next_states;
+
+            if states.is_empty() {
+                return None;
+            }
+        }
+
+        // 文末コストを加算する
+        states
+            .iter()
+            .filter_map(|&(index, cost)| {
+                let entry = entries.last()?.get(index)?;
+
+                connection_costs
+                    .end_cost(entry.right_id)
+                    .and_then(|end_cost| cost.checked_add(i64::from(end_cost)))
+            })
+            .min()
     }
 
     #[test]
@@ -859,10 +1316,7 @@ mod tests {
         let first_segment = &result.segments[0];
 
         assert_eq!(first_segment.reading, "あい");
-        assert_eq!(
-            first_segment.selected_candidate().unwrap().surface,
-            "優"
-        );
+        assert_eq!(first_segment.selected_candidate().unwrap().surface, "優");
 
         let better_context_cost = first_segment
             .candidates
@@ -888,10 +1342,7 @@ mod tests {
 
         let converter = KanjiConverter::new(&dictionary, &costs);
 
-        assert_eq!(
-            converter.convert("あい"),
-            Err(KanjiConversionError::NoPath)
-        );
+        assert_eq!(converter.convert("あい"), Err(KanjiConversionError::NoPath));
     }
 
     #[test]
@@ -911,12 +1362,10 @@ mod tests {
     fn converts_with_embedded_mozc_dictionary_and_connection_costs() {
         let dictionary = Dictionary::embedded();
 
-        let connection_costs =
-            crate::connection_costs::ConnectionCosts::embedded()
-                .expect("embedded connection costs must be valid");
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
 
-        let converter =
-            KanjiConverter::new(dictionary, &connection_costs);
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let result = converter
             .convert("にほんご")
@@ -967,8 +1416,7 @@ mod tests {
             .first()
             .expect("conversion result must contain at least one segment");
 
-        let mut recomputed_cost =
-            i64::from(connection_costs.start_cost(first.left_id).unwrap());
+        let mut recomputed_cost = i64::from(connection_costs.start_cost(first.left_id).unwrap());
 
         recomputed_cost += i64::from(first.word_cost);
 
@@ -995,8 +1443,7 @@ mod tests {
         );
 
         assert_eq!(
-            result.total_cost,
-            recomputed_cost,
+            result.total_cost, recomputed_cost,
             "reported total cost must match the selected segment path"
         );
     }
@@ -1039,36 +1486,26 @@ mod tests {
 
     #[test]
     fn conversion_fails_when_start_connection_is_unavailable() {
-        let dictionary = create_dictionary(
-            "あ\t1\t1\t0\t亜\n",
-        );
+        let dictionary = create_dictionary("あ\t1\t1\t0\t亜\n");
 
         let mut costs = TestConnectionCosts::default();
         costs.unavailable_starts.insert(1);
 
         let converter = KanjiConverter::new(&dictionary, &costs);
 
-        assert_eq!(
-            converter.convert("あ"),
-            Err(KanjiConversionError::NoPath)
-        );
+        assert_eq!(converter.convert("あ"), Err(KanjiConversionError::NoPath));
     }
 
     #[test]
     fn conversion_fails_when_end_connection_is_unavailable() {
-        let dictionary = create_dictionary(
-            "あ\t1\t1\t0\t亜\n",
-        );
+        let dictionary = create_dictionary("あ\t1\t1\t0\t亜\n");
 
         let mut costs = TestConnectionCosts::default();
         costs.unavailable_ends.insert(1);
 
         let converter = KanjiConverter::new(&dictionary, &costs);
 
-        assert_eq!(
-            converter.convert("あ"),
-            Err(KanjiConversionError::NoPath)
-        );
+        assert_eq!(converter.convert("あ"), Err(KanjiConversionError::NoPath));
     }
 
     #[test]
@@ -1076,13 +1513,10 @@ mod tests {
         let reading = "いいとおもうよ";
 
         let dictionary = Dictionary::embedded();
-        let connection_costs =
-            crate::connection_costs::ConnectionCosts::embedded().unwrap();
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded().unwrap();
 
         // 入力の各位置から、辞書に一致する読みを列挙する。
-        for (char_index, (byte_index, _)) in
-            reading.char_indices().enumerate()
-        {
+        for (char_index, (byte_index, _)) in reading.char_indices().enumerate() {
             let suffix = &reading[byte_index..];
 
             let matches: Vec<_> = dictionary
@@ -1099,14 +1533,11 @@ mod tests {
                 })
                 .collect();
 
-            println!(
-                "位置={char_index}, 残りの読み={suffix:?}, 一致={matches:?}"
-            );
+            println!("位置={char_index}, 残りの読み={suffix:?}, 一致={matches:?}");
         }
 
         // 入力全体を Viterbi 変換する。
-        let converter =
-            KanjiConverter::new(dictionary, &connection_costs);
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let result = converter.convert(reading);
 
@@ -1117,12 +1548,10 @@ mod tests {
     fn preserves_exclamation_mark_when_converting() {
         let dictionary = Dictionary::embedded();
 
-        let connection_costs =
-            crate::connection_costs::ConnectionCosts::embedded()
-                .expect("embedded connection costs must be valid");
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
 
-        let converter =
-            KanjiConverter::new(dictionary, &connection_costs);
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let result = converter
             .convert("にほんご！")
@@ -1135,12 +1564,10 @@ mod tests {
     fn preserves_digits_inside_sentence_conversion() {
         let dictionary = Dictionary::embedded();
 
-        let connection_costs =
-            crate::connection_costs::ConnectionCosts::embedded()
-                .expect("embedded connection costs must be valid");
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
 
-        let converter =
-            KanjiConverter::new(dictionary, &connection_costs);
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let result = converter
             .convert("あしたは10じにいきます")
@@ -1165,7 +1592,10 @@ mod tests {
             "the sentence ending should still be converted: {surface}"
         );
         assert!(
-            result.segments.iter().any(|segment| segment.reading == "10"),
+            result
+                .segments
+                .iter()
+                .any(|segment| segment.reading == "10"),
             "連続する数字は1つの文節であること: {:?}",
             result
                 .segments
@@ -1178,24 +1608,16 @@ mod tests {
             .segments
             .iter()
             .filter(|segment| {
-                !segment.reading.is_empty()
-                    && segment.reading.chars().all(|ch| ch.is_ascii_digit())
+                !segment.reading.is_empty() && segment.reading.chars().all(|ch| ch.is_ascii_digit())
             })
             .collect();
 
-        assert_eq!(
-            numeric_segments.len(),
-            1,
-            "連続数字は1つの文節になること"
-        );
+        assert_eq!(numeric_segments.len(), 1, "連続数字は1つの文節になること");
 
         assert_eq!(numeric_segments[0].reading, "10");
 
         assert_eq!(
-            numeric_segments[0]
-                .selected_candidate()
-                .unwrap()
-                .surface,
+            numeric_segments[0].selected_candidate().unwrap().surface,
             "10"
         );
     }
@@ -1204,14 +1626,10 @@ mod tests {
     fn viterbi_merges_consecutive_digits_into_one_segment() {
         let dictionary = Dictionary::embedded();
 
-        let connection_costs =
-            crate::connection_costs::ConnectionCosts::embedded()
-                .expect("connection costs should load");
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("connection costs should load");
 
-        let converter = KanjiConverter::new(
-            dictionary,
-            &connection_costs,
-        );
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let reading = "あしたは10じにいきます";
 
@@ -1234,8 +1652,7 @@ mod tests {
             .segments
             .iter()
             .filter(|segment| {
-                !segment.reading.is_empty()
-                    && segment.reading.chars().all(|ch| ch.is_ascii_digit())
+                !segment.reading.is_empty() && segment.reading.chars().all(|ch| ch.is_ascii_digit())
             })
             .collect();
 
@@ -1247,10 +1664,7 @@ mod tests {
         assert_eq!(numeric_segment.start, 4);
         assert_eq!(numeric_segment.end, 6);
 
-        assert_eq!(
-            numeric_segment.selected_candidate().unwrap().surface,
-            "10"
-        );
+        assert_eq!(numeric_segment.selected_candidate().unwrap().surface, "10");
 
         // 文節の範囲が連続していること。
         for pair in result.segments.windows(2) {
@@ -1267,9 +1681,8 @@ mod tests {
 
         let first = selected.first().unwrap();
 
-        let mut recomputed_cost =
-            i64::from(connection_costs.start_cost(first.left_id).unwrap())
-                + i64::from(first.word_cost);
+        let mut recomputed_cost = i64::from(connection_costs.start_cost(first.left_id).unwrap())
+            + i64::from(first.word_cost);
 
         for pair in selected.windows(2) {
             let connection = connection_costs
@@ -1282,10 +1695,899 @@ mod tests {
 
         let last = selected.last().unwrap();
 
-        recomputed_cost += i64::from(
-            connection_costs.end_cost(last.right_id).unwrap(),
-        );
+        recomputed_cost += i64::from(connection_costs.end_cost(last.right_id).unwrap());
 
         assert_eq!(result.total_cost, recomputed_cost);
+    }
+
+    /// 変換精度評価用データ
+    #[derive(Debug, Clone, Copy)]
+    struct ConversionEvaluationCase {
+        id: &'static str,
+        reading: &'static str,
+        expected: &'static str,
+        expected_segmentation: &'static str,
+    }
+
+    /// 初期評価コーパス
+    ///
+    /// ここに登録する期待値は、改善目標であり、
+    /// 現在の変換結果が必ず一致することを意味しない。
+    const CONVERSION_EVALUATION_CASES: &[ConversionEvaluationCase] = &[
+        // 文節分割・複合語
+        ConversionEvaluationCase {
+            id: "S01",
+            reading: "はったよいち",
+            expected: "八田与一",
+            expected_segmentation: "はった / よいち",
+        },
+        ConversionEvaluationCase {
+            id: "S02",
+            reading: "ああかみかぜとくべつこうげきたい",
+            expected: "嗚呼神風特別攻撃隊",
+            expected_segmentation: "ああ / かみかぜ / とくべつ / こうげきたい",
+        },
+        ConversionEvaluationCase {
+            id: "S03",
+            reading: "とうきょうだいがくにかよう",
+            expected: "東京大学に通う",
+            expected_segmentation: "とうきょうだいがく / に / かよう",
+        },
+        ConversionEvaluationCase {
+            id: "S04",
+            reading: "きょうとにいく",
+            expected: "京都に行く",
+            expected_segmentation: "きょうと / に / いく",
+        },
+        ConversionEvaluationCase {
+            id: "S05",
+            reading: "かんきょうせいび",
+            expected: "環境整備",
+            expected_segmentation: "かんきょう / せいび",
+        },
+        // 同音異義語・文脈判断
+        ConversionEvaluationCase {
+            id: "H01",
+            reading: "はしをわたる",
+            expected: "橋を渡る",
+            expected_segmentation: "はし / を / わたる",
+        },
+        ConversionEvaluationCase {
+            id: "H02",
+            reading: "はしでごはんをたべる",
+            expected: "箸でご飯を食べる",
+            expected_segmentation: "はし / で / ごはん / を / たべる",
+        },
+        ConversionEvaluationCase {
+            id: "H03",
+            reading: "あめがふる",
+            expected: "雨が降る",
+            expected_segmentation: "あめ / が / ふる",
+        },
+        ConversionEvaluationCase {
+            id: "H04",
+            reading: "あめをなめる",
+            expected: "飴を舐める",
+            expected_segmentation: "あめ / を / なめる",
+        },
+        ConversionEvaluationCase {
+            id: "H05",
+            reading: "きしゃがきしゃでかえる",
+            expected: "記者が汽車で帰る",
+            expected_segmentation: "きしゃ / が / きしゃ / で / かえる",
+        },
+        // 活用・文法・助詞
+        ConversionEvaluationCase {
+            id: "G01",
+            reading: "うけつけでうけつける",
+            expected: "受付で受け付ける",
+            expected_segmentation: "うけつけ / で / うけつける",
+        },
+        ConversionEvaluationCase {
+            id: "G02",
+            reading: "きのうともだちにあった",
+            expected: "昨日友達に会った",
+            expected_segmentation: "きのう / ともだち / に / あった",
+        },
+        ConversionEvaluationCase {
+            id: "G03",
+            reading: "ほんをよんでいる",
+            expected: "本を読んでいる",
+            expected_segmentation: "ほん / を / よんで / いる",
+        },
+        ConversionEvaluationCase {
+            id: "G04",
+            reading: "かれがかいたぶんしょう",
+            expected: "彼が書いた文章",
+            expected_segmentation: "かれ / が / かいた / ぶんしょう",
+        },
+        ConversionEvaluationCase {
+            id: "G05",
+            reading: "しごとがおわったられんらくして",
+            expected: "仕事が終わったら連絡して",
+            expected_segmentation: "しごと / が / おわったら / れんらくして",
+        },
+        // 数字・数量表現
+        ConversionEvaluationCase {
+            id: "N01",
+            reading: "2026ねん11がつ1にち",
+            expected: "2026年11月1日",
+            expected_segmentation: "2026 / ねん / 11 / がつ / 1 / にち",
+        },
+        ConversionEvaluationCase {
+            id: "N02",
+            reading: "3にんで2ほんのびんをかった",
+            expected: "3人で2本の瓶を買った",
+            expected_segmentation: "3 / にん / で / 2 / ほん / の / びん / を / かった",
+        },
+        ConversionEvaluationCase {
+            id: "N03",
+            reading: "えんぴつを1ぽん2ほん3ぼんかった",
+            expected: "鉛筆を1本2本3本買った",
+            expected_segmentation: "えんぴつ / を / 1 / ぽん / 2 / ほん / 3 / ぼん / かった",
+        },
+        ConversionEvaluationCase {
+            id: "N04",
+            reading: "1000えんのしょうひん",
+            expected: "1000円の商品",
+            expected_segmentation: "1000 / えん / の / しょうひん",
+        },
+        ConversionEvaluationCase {
+            id: "N05",
+            reading: "12.5ぱーせんと",
+            expected: "12.5パーセント",
+            expected_segmentation: "12.5 / ぱーせんと",
+        },
+        // 句読点・記号
+        ConversionEvaluationCase {
+            id: "P01",
+            reading: "きょうはあめです。あしたははれです。",
+            expected: "今日は雨です。明日は晴れです。",
+            expected_segmentation: "きょう / は / あめ / です / 。 / あした / は / はれ / です / 。",
+        },
+        ConversionEvaluationCase {
+            id: "P02",
+            reading: "かれは「いく」といった。",
+            expected: "彼は「行く」と言った。",
+            expected_segmentation: "かれ / は / 「 / いく / 」 / と / いった / 。",
+        },
+        ConversionEvaluationCase {
+            id: "P03",
+            reading: "...",
+            expected: "…",
+            expected_segmentation: "記号変換",
+        },
+        ConversionEvaluationCase {
+            id: "P04",
+            reading: "やじるし",
+            expected: "→",
+            expected_segmentation: "やじるし",
+        },
+        ConversionEvaluationCase {
+            id: "P05",
+            reading: "なかぐろ",
+            expected: "・",
+            expected_segmentation: "なかぐろ",
+        },
+    ];
+
+    /// 実際の埋め込み辞書・接続コストで評価コーパスを実行する。
+    ///
+    /// まだ期待値との一致をassertしない。
+    /// まず現在の変換結果と文節境界を記録する。
+    #[test]
+    fn diagnose_conversion_evaluation_corpus() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let mut exact_matches = 0usize;
+        let mut failed_conversions = 0usize;
+
+        for case in CONVERSION_EVALUATION_CASES {
+            println!();
+            println!("========== {} ==========", case.id);
+            println!("Reading  : {}", case.reading);
+            println!("Expected : {}", case.expected);
+            println!("Split    : {}", case.expected_segmentation);
+
+            match converter.convert(case.reading) {
+                Ok(result) => {
+                    let actual = result.surface();
+                    let is_match = actual == case.expected;
+
+                    if is_match {
+                        exact_matches += 1;
+                    }
+
+                    let segment_details: Vec<String> = result
+                        .segments
+                        .iter()
+                        .map(|segment| {
+                            let surface = segment
+                                .selected_candidate()
+                                .map(|candidate| candidate.surface.as_str())
+                                .unwrap_or("<no candidate>");
+
+                            format!(
+                                "{} => {} [{}..{}]",
+                                segment.reading, surface, segment.start, segment.end,
+                            )
+                        })
+                        .collect();
+
+                    println!("Actual   : {}", actual);
+                    println!("Segments : {:#?}", segment_details);
+                    println!("Cost     : {}", result.total_cost);
+                    println!("Exact    : {}", is_match);
+                }
+                Err(error) => {
+                    failed_conversions += 1;
+                    println!("Conversion failed: {:?}", error);
+                }
+            }
+        }
+
+        println!();
+        println!("========== SUMMARY ==========");
+        println!("Cases          : {}", CONVERSION_EVALUATION_CASES.len());
+        println!("Exact matches  : {}", exact_matches);
+        println!("Failed         : {}", failed_conversions);
+        println!(
+            "Different      : {}",
+            CONVERSION_EVALUATION_CASES.len() - exact_matches - failed_conversions
+        );
+    }
+
+    /// 期待する分割経路について、辞書エントリと接続コストを調べる。
+    #[test]
+    fn diagnose_split_dictionary_entries() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let split_cases: &[(&str, &str, &[&str])] = &[
+            ("S01", "はったよいち", &["はった", "よいち"]),
+            (
+                "S02",
+                "ああかみかぜとくべつこうげきたい",
+                &["ああ", "かみかぜ", "とくべつ", "こうげきたい"],
+            ),
+        ];
+
+        for &(case_id, input, parts) in split_cases {
+            println!();
+            println!("========== {} ==========", case_id);
+            println!("Input: {}", input);
+
+            // 各分割単位が辞書に登録されているか調べる。
+            for (part_index, &part) in parts.iter().enumerate() {
+                let entries = dictionary.lookup(part);
+
+                println!();
+                println!("Part {}: {} ({} entries)", part_index, part, entries.len());
+
+                for entry in entries.iter().take(5) {
+                    println!(
+                        "  surface={:?}, left_id={}, right_id={}, cost={}",
+                        entry.surface, entry.left_id, entry.right_id, entry.cost
+                    );
+                }
+
+                if entries.is_empty() {
+                    println!("  *** DICTIONARY ENTRY NOT FOUND ***");
+                }
+            }
+
+            // 文頭から最初の単語へ接続できるか調べる。
+            println!();
+            println!("Start connections:");
+
+            if let Some(&first_part) = parts.first() {
+                for entry in dictionary.lookup(first_part).iter().take(5) {
+                    println!(
+                        "  {} / left_id={} / start_cost={:?}",
+                        entry.surface,
+                        entry.left_id,
+                        connection_costs.start_cost(entry.left_id)
+                    );
+                }
+            }
+
+            // 隣接する単語同士が接続可能か調べる。
+            println!();
+            println!("Transition connections:");
+
+            for pair in parts.windows(2) {
+                let previous_reading = pair[0];
+                let next_reading = pair[1];
+
+                let previous_entries = dictionary.lookup(previous_reading);
+
+                let next_entries = dictionary.lookup(next_reading);
+
+                println!("  {} -> {}", previous_reading, next_reading);
+
+                let mut found_connection = false;
+
+                for previous in previous_entries.iter().take(5) {
+                    for next in next_entries.iter().take(5) {
+                        if let Some(cost) =
+                            connection_costs.transition_cost(previous.right_id, next.left_id)
+                        {
+                            found_connection = true;
+
+                            println!(
+                                "    {} (right_id={}) -> {} (left_id={}), cost={}",
+                                previous.surface,
+                                previous.right_id,
+                                next.surface,
+                                next.left_id,
+                                cost
+                            );
+                        }
+                    }
+                }
+
+                if !found_connection {
+                    println!("    *** NO VALID TRANSITION ***");
+                }
+            }
+
+            // 最後の単語から文末へ接続できるか調べる。
+            println!();
+            println!("End connections:");
+
+            if let Some(&last_part) = parts.last() {
+                for entry in dictionary.lookup(last_part).iter().take(5) {
+                    println!(
+                        "  {} / right_id={} / end_cost={:?}",
+                        entry.surface,
+                        entry.right_id,
+                        connection_costs.end_cost(entry.right_id)
+                    );
+                }
+            }
+        }
+    }
+
+    /// 指定した入力の各位置から、Trieが取得する読みを診断する。
+    #[test]
+    fn diagnose_split_prefix_search() {
+        let dictionary = Dictionary::embedded();
+
+        let inputs = ["はったよいち", "ああかみかぜとくべつこうげきたい"];
+
+        for input in inputs {
+            println!();
+            println!("========== PREFIX SEARCH ==========");
+            println!("Input: {}", input);
+
+            for (char_index, (byte_index, _)) in input.char_indices().enumerate() {
+                let suffix = &input[byte_index..];
+
+                let matches = dictionary.common_prefix_search(suffix);
+
+                println!();
+                println!("Position: {}, Remaining: {}", char_index, suffix);
+
+                for matched in matches.iter().take(8) {
+                    let surfaces: Vec<&str> = matched
+                        .candidates
+                        .iter()
+                        .take(3)
+                        .map(|entry| entry.surface.as_str())
+                        .collect();
+
+                    println!(
+                        "  reading={:?}, entries={}, surfaces={:?}",
+                        matched.reading,
+                        matched.candidates.len(),
+                        surfaces
+                    );
+                }
+
+                if matches.is_empty() {
+                    println!("  *** NO PREFIX MATCH ***");
+                }
+            }
+        }
+    }
+
+    /// 同音異義語や誤変換が発生した入力の候補順位を診断する。
+    #[test]
+    fn diagnose_ambiguous_candidate_ranking() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let cases = [
+            ("H01", "はしをわたる"),
+            ("H02", "はしでごはんをたべる"),
+            ("H03", "あめがふる"),
+            ("H04", "あめをなめる"),
+            ("H05", "きしゃがきしゃでかえる"),
+            ("G02", "きのうともだちにあった"),
+            ("P02", "かれは「いく」といった"),
+        ];
+
+        for (case_id, reading) in cases {
+            println!();
+            println!("========== {} ==========", case_id);
+            println!("Input: {}", reading);
+
+            let result = match converter.convert(reading) {
+                Ok(result) => result,
+                Err(error) => {
+                    println!("Conversion failed: {:?}", error);
+                    continue;
+                }
+            };
+
+            println!("Surface: {}", result.surface());
+            println!("Total cost: {}", result.total_cost);
+
+            for (segment_index, segment) in result.segments.iter().enumerate() {
+                println!();
+                println!(
+                    "Segment {}: {} [{}..{}]",
+                    segment_index, segment.reading, segment.start, segment.end
+                );
+
+                println!("Selected index: {}", segment.selected_index);
+
+                for (rank, candidate) in segment.candidates.iter().take(10).enumerate() {
+                    println!(
+                        "  Rank {}: surface={:?}, \
+                         contextual_cost={}, word_cost={}, \
+                         left_id={}, right_id={}{}",
+                        rank + 1,
+                        candidate.surface,
+                        candidate.contextual_cost,
+                        candidate.word_cost,
+                        candidate.left_id,
+                        candidate.right_id,
+                        if rank == segment.selected_index {
+                            " [SELECTED]"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    /// 選択された前後の文節に対して、
+    /// 各候補の接続コストを個別に確認する。
+    ///
+    /// 注意:
+    /// 前後の文節は現在の最良経路を使用する。
+    /// 候補ごとの最適な前後経路を再探索するものではない。
+    #[test]
+    fn diagnose_local_transition_costs() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let cases = [
+            ("H03", "あめがふる"),
+            ("H05", "きしゃがきしゃでかえる"),
+            ("G02", "きのうともだちにあった"),
+            ("P02", "かれは「いく」といった"),
+        ];
+
+        for (case_id, reading) in cases {
+            println!();
+            println!("========== {} ==========", case_id);
+
+            let result = converter
+                .convert(reading)
+                .expect("conversion should succeed");
+
+            println!("Input  : {}", reading);
+            println!("Output : {}", result.surface());
+
+            for (index, segment) in result.segments.iter().enumerate() {
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|i| result.segments.get(i))
+                    .and_then(|s| s.selected_candidate());
+
+                let next = result
+                    .segments
+                    .get(index + 1)
+                    .and_then(|s| s.selected_candidate());
+
+                println!();
+                println!("Segment: {}", segment.reading);
+
+                for (rank, candidate) in segment.candidates.iter().take(6).enumerate() {
+                    let left_cost = match previous {
+                        Some(previous) => {
+                            connection_costs.transition_cost(previous.right_id, candidate.left_id)
+                        }
+                        None => connection_costs.start_cost(candidate.left_id),
+                    };
+
+                    let right_cost = match next {
+                        Some(next) => {
+                            connection_costs.transition_cost(candidate.right_id, next.left_id)
+                        }
+                        None => connection_costs.end_cost(candidate.right_id),
+                    };
+
+                    println!("Rank {}: {}", rank + 1, candidate.surface);
+
+                    println!(
+                        "  IDs: left={}, right={}",
+                        candidate.left_id, candidate.right_id
+                    );
+
+                    println!("  Word cost: {}", candidate.word_cost);
+
+                    println!("  Left connection: {:?}", left_cost);
+
+                    println!("  Right connection: {:?}", right_cost);
+
+                    println!(
+                        "  Global contextual cost: {}{}",
+                        candidate.contextual_cost,
+                        if rank == segment.selected_index {
+                            " [SELECTED]"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nbest_returns_different_segmentations() {
+        let dictionary = create_dictionary(
+            "あい\t1\t1\t0\t愛\n\
+            あ\t2\t2\t10\t亜\n\
+            い\t3\t3\t10\t胃\n",
+        );
+
+        let costs = TestConnectionCosts::default();
+        let converter = KanjiConverter::new(&dictionary, &costs);
+
+        let results = converter.convert_nbest("あい", 5).unwrap();
+
+        assert_eq!(results.len(), 2);
+
+        assert_eq!(results[0].surface(), "愛");
+        assert_eq!(results[0].total_cost, 0);
+
+        assert_eq!(results[1].surface(), "亜胃");
+        assert_eq!(results[1].total_cost, 20);
+
+        let first_readings: Vec<&str> = results[0]
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect();
+
+        let second_readings: Vec<&str> = results[1]
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect();
+
+        assert_eq!(first_readings, vec!["あい"]);
+        assert_eq!(second_readings, vec!["あ", "い"]);
+    }
+
+    #[test]
+    fn nbest_limit_one_matches_existing_convert() {
+        let dictionary = create_dictionary(
+            "あい\t1\t1\t0\t愛\n\
+            あ\t2\t2\t10\t亜\n\
+            い\t3\t3\t10\t胃\n",
+        );
+
+        let costs = TestConnectionCosts::default();
+        let converter = KanjiConverter::new(&dictionary, &costs);
+
+        let normal = converter.convert("あい").unwrap();
+
+        let nbest = converter.convert_nbest("あい", 1).unwrap();
+
+        assert_eq!(nbest.len(), 1);
+        assert_eq!(nbest[0].surface(), normal.surface());
+        assert_eq!(nbest[0].total_cost, normal.total_cost);
+
+        let normal_readings: Vec<&str> = normal
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect();
+
+        let nbest_readings: Vec<&str> = nbest[0]
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect();
+
+        assert_eq!(nbest_readings, normal_readings);
+    }
+
+    #[test]
+    fn nbest_zero_limit_returns_empty_results() {
+        let dictionary = create_dictionary("あ\t1\t1\t0\t亜\n");
+
+        let costs = TestConnectionCosts::default();
+        let converter = KanjiConverter::new(&dictionary, &costs);
+
+        let results = converter.convert_nbest("あ", 0).unwrap();
+
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn nbest_removes_duplicate_visible_paths() {
+        let dictionary = create_dictionary(
+            "あ\t1\t1\t0\t亜\n\
+            あ\t1\t1\t0\t亜\n",
+        );
+
+        let costs = TestConnectionCosts::default();
+        let converter = KanjiConverter::new(&dictionary, &costs);
+
+        let results = converter.convert_nbest("あ", 5).unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].surface(), "亜");
+    }
+
+    /// 実際の埋め込み辞書と接続コストを使って、
+    /// N-bestの変換経路を診断する。
+    #[test]
+    fn diagnose_nbest_embedded_dictionary() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let cases = [
+            ("S01", "はったよいち"),
+            ("S02", "ああかみかぜとくべつこうげきたい"),
+            ("S05", "かんきょうせいび"),
+            ("H03", "あめがふる"),
+            ("H05", "きしゃがきしゃでかえる"),
+        ];
+
+        for (case_id, reading) in cases {
+            println!();
+            println!("========== {} ==========", case_id);
+            println!("Input: {}", reading);
+
+            match converter.convert_nbest(reading, 10) {
+                Ok(results) => {
+                    println!("Result count: {}", results.len());
+
+                    for (rank, result) in results.iter().enumerate() {
+                        println!();
+                        println!("--- Path {} ---", rank + 1);
+                        println!("Surface: {}", result.surface());
+                        println!("Total cost: {}", result.total_cost);
+
+                        for segment in &result.segments {
+                            let surface = segment
+                                .selected_candidate()
+                                .map(|candidate| candidate.surface.as_str())
+                                .unwrap_or("<none>");
+
+                            println!(
+                                "  {} => {} [{}..{}]",
+                                segment.reading, surface, segment.start, segment.end
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    println!("Conversion failed: {:?}", error);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn diagnose_nbest_target_paths() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let cases = [
+            (
+                "S01",
+                "はったよいち",
+                vec!["はった", "よいち"],
+                vec!["八田", "与一"],
+            ),
+            (
+                "S02",
+                "ああかみかぜとくべつこうげきたい",
+                vec!["ああ", "かみかぜ", "とくべつ", "こうげきたい"],
+                vec!["嗚呼", "神風", "特別", "攻撃隊"],
+            ),
+            (
+                "H05",
+                "きしゃがきしゃでかえる",
+                vec!["きしゃ", "が", "きしゃ", "で", "かえる"],
+                vec!["記者", "が", "汽車", "で", "帰る"],
+            ),
+        ];
+
+        for (case_id, reading, expected_readings, expected_surfaces) in cases {
+            println!();
+            println!("========== {} ==========", case_id);
+
+            let results = converter
+                .convert_nbest(reading, 100)
+                .expect("conversion should succeed");
+
+            let mut found = false;
+
+            for (rank, result) in results.iter().enumerate() {
+                let actual_readings: Vec<&str> = result
+                    .segments
+                    .iter()
+                    .map(|segment| segment.reading.as_str())
+                    .collect();
+
+                let actual_surfaces: Vec<&str> = result
+                    .segments
+                    .iter()
+                    .filter_map(|segment| {
+                        segment
+                            .selected_candidate()
+                            .map(|candidate| candidate.surface.as_str())
+                    })
+                    .collect();
+
+                if actual_readings == expected_readings && actual_surfaces == expected_surfaces {
+                    found = true;
+
+                    println!("Target found: rank {}", rank + 1);
+                    println!("Surface: {}", result.surface());
+                    println!("Total cost: {}", result.total_cost);
+                    break;
+                }
+            }
+
+            if !found {
+                println!("Target not found in top {} paths", results.len());
+            }
+        }
+    }
+
+    /// 目的の文節経路のコストとN-bestの順位を比較する。
+    #[test]
+    fn diagnose_expected_path_costs() {
+        let dictionary = Dictionary::embedded();
+
+        let connection_costs = crate::connection_costs::ConnectionCosts::embedded()
+            .expect("embedded connection costs must be valid");
+
+        let converter = KanjiConverter::new(dictionary, &connection_costs);
+
+        let cases: &[(&str, &str, &[&str], &[&str])] = &[
+            (
+                "S01",
+                "はったよいち",
+                &["はった", "よいち"],
+                &["八田", "与一"],
+            ),
+            (
+                "S02",
+                "ああかみかぜとくべつこうげきたい",
+                &["ああ", "かみかぜ", "とくべつ", "こうげきたい"],
+                &["嗚呼", "神風", "特別", "攻撃隊"],
+            ),
+            (
+                "H05",
+                "きしゃがきしゃでかえる",
+                &["きしゃ", "が", "きしゃ", "で", "かえる"],
+                &["記者", "が", "汽車", "で", "帰る"],
+            ),
+        ];
+
+        for &(case_id, reading, expected_readings, expected_surfaces) in cases {
+            println!();
+            println!("========== {} ==========", case_id);
+
+            let expected_cost = score_exact_path(
+                dictionary,
+                &connection_costs,
+                expected_readings,
+                expected_surfaces,
+            );
+
+            println!("Expected path cost: {:?}", expected_cost);
+
+            let results = converter
+                .convert_nbest(reading, 500)
+                .expect("conversion should succeed");
+
+            let rank = results.iter().position(|result| {
+                let actual_readings: Vec<&str> = result
+                    .segments
+                    .iter()
+                    .map(|segment| segment.reading.as_str())
+                    .collect();
+
+                let actual_surfaces: Vec<&str> = result
+                    .segments
+                    .iter()
+                    .filter_map(|segment| {
+                        segment
+                            .selected_candidate()
+                            .map(|candidate| candidate.surface.as_str())
+                    })
+                    .collect();
+
+                actual_readings == expected_readings && actual_surfaces == expected_surfaces
+            });
+
+            println!("N-best rank: {:?}", rank.map(|index| index + 1));
+
+            println!("Returned paths: {}", results.len());
+
+            if let Some(target_index) = rank {
+                let display_start = target_index.saturating_sub(5);
+                let display_end = (target_index + 6).min(results.len());
+
+                println!("\n--- Paths around target ---");
+
+                for index in display_start..display_end {
+                    let result = &results[index];
+
+                    let segments: Vec<String> = result
+                        .segments
+                        .iter()
+                        .map(|segment| {
+                            let surface = segment
+                                .selected_candidate()
+                                .map(|candidate| candidate.surface.as_str())
+                                .unwrap_or("<none>");
+
+                            format!("{} => {}", segment.reading, surface)
+                        })
+                        .collect();
+
+                    println!(
+                        "Rank {}: cost={}, surface={}, segments={:?}",
+                        index + 1,
+                        result.total_cost,
+                        result.surface(),
+                        segments
+                    );
+                }
+            }
+
+            println!(
+                "Last returned path cost: {:?}",
+                results.last().map(|result| result.total_cost)
+            );
+        }
     }
 }

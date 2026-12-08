@@ -2,7 +2,7 @@
 #[derive(Clone, PartialEq, Eq)]
 pub struct Composition {
     content_units: Vec<char>, // 未確定文字列
-    cursor_pos: usize, // 未確定文字列のカーソル位置
+    cursor_pos: usize,        // 未確定文字列のカーソル位置
 }
 
 impl Composition {
@@ -92,7 +92,6 @@ impl Composition {
         self.cursor_pos
     }
 }
-
 
 /// テスト
 #[cfg(test)]
@@ -434,7 +433,7 @@ mod tests {
         assert_eq!(composition_to_string(&composition), "あう");
         assert_eq!(composition.get_cursor_pos(), 1);
 
-        // あ｜う → あ｜ 
+        // あ｜う → あ｜
         composition.delete();
 
         assert_eq!(composition_to_string(&composition), "あ");

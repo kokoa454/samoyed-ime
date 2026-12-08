@@ -1,9 +1,9 @@
+use std::env::temp_dir;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::env::temp_dir;
 
-use windows::core::PCWSTR;
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+use windows::core::PCWSTR;
 
 /// デバッグログを出力する。
 ///

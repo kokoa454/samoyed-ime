@@ -1,25 +1,23 @@
 use std::sync::{Arc, Mutex};
 
-use windows::core::{implement, Ref, Result as WinResult, BOOL, GUID, Interface};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::TextServices::{
     ITfLangBarItem, ITfLangBarItem_Impl, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
     ITfLangBarItemSink, ITfMenu, ITfSource, ITfSource_Impl, TF_LANGBARITEMINFO, TF_LBI_DESC_MAXLEN,
-    TF_LBI_ICON, TF_LBI_TEXT, TF_LBI_TOOLTIP, TF_LBI_STYLE_BTN_BUTTON, 
-    TF_LBI_STYLE_SHOWNINTRAY, TfLBIClick,
+    TF_LBI_ICON, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
+    TfLBIClick,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
+use windows::core::{BOOL, GUID, Interface, Ref, Result as WinResult, implement};
 
 use ime_core::InputMode;
 
+use crate::CLSID_SAMOYED_IME;
 use crate::logging::log;
 use crate::text_input_processor::SharedState;
-use crate::CLSID_SAMOYED_IME;
-
 
 const LF_FACESIZE: usize = 32; // フォントフェイス名の最大バイト数
-
 
 /// 入力モードに対応する表示情報
 ///
@@ -29,10 +27,7 @@ const LF_FACESIZE: usize = 32; // フォントフェイス名の最大バイト�
 ///
 /// 戻り値:
 /// * `(&'static str, &'static str)`: (表示用テキスト, ツールチップ文字列)
-pub(crate) fn mode_to_info(
-    mode: InputMode,
-    is_open: bool,
-) -> (&'static str, &'static str) {
+pub(crate) fn mode_to_info(mode: InputMode, is_open: bool) -> (&'static str, &'static str) {
     if !is_open {
         return ("A", "IMEオフ");
     }
@@ -51,7 +46,7 @@ pub const GUID_LBI_INPUTMODE: GUID = GUID::from_u128(0x2c77a81e_41cc_4178_a3a7_5
 #[implement(ITfLangBarItem, ITfLangBarItemButton, ITfSource)]
 pub struct SamoyedLangBarItem {
     state: Arc<Mutex<SharedState>>, // バーの状態
-    guid: GUID, // バーのGUID
+    guid: GUID,                     // バーのGUID
 }
 
 impl SamoyedLangBarItem {
@@ -70,13 +65,8 @@ impl SamoyedLangBarItem {
         };
 
         if let Some(sink) = sink {
-            if let Err(e) = unsafe {
-                sink.OnUpdate(TF_LBI_ICON | TF_LBI_TEXT | TF_LBI_TOOLTIP)
-            } {
-                log(&format!(
-                    "[SamoyedIME] OnUpdate failed: {:?}",
-                    e
-                ));
+            if let Err(e) = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_TEXT | TF_LBI_TOOLTIP) } {
+                log(&format!("[SamoyedIME] OnUpdate failed: {:?}", e));
             }
         }
     }
@@ -84,9 +74,9 @@ impl SamoyedLangBarItem {
 
 impl ITfLangBarItem_Impl for SamoyedLangBarItem_Impl {
     /// LangBarItem の情報を取得する。
-    /// 
+    ///
     /// pinfo: LangBarItem の情報を格納するポインタ。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_POINTER)`: pinfo が NULL の場合
@@ -114,7 +104,7 @@ impl ITfLangBarItem_Impl for SamoyedLangBarItem_Impl {
     }
 
     /// LangBarItem のステータスを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(0)`: 成功した場合
     fn GetStatus(&self) -> WinResult<u32> {
@@ -123,7 +113,7 @@ impl ITfLangBarItem_Impl for SamoyedLangBarItem_Impl {
     }
 
     /// LangBarItem を表示するかどうかを設定する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
     fn Show(&self, _bshow: BOOL) -> WinResult<()> {
@@ -131,7 +121,7 @@ impl ITfLangBarItem_Impl for SamoyedLangBarItem_Impl {
     }
 
     /// LangBarItem のツールチップ文字列を取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Ok(tooltip)`: 成功した場合
     fn GetTooltipString(&self) -> WinResult<windows::core::BSTR> {
@@ -150,15 +140,12 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_POINTER)`: _pt が NULL の場合
-    fn OnClick(
-        &self,
-        _click: TfLBIClick,
-        _pt: &POINT,
-        _prcarea: *const RECT,
-    ) -> WinResult<()> {
+    fn OnClick(&self, _click: TfLBIClick, _pt: &POINT, _prcarea: *const RECT) -> WinResult<()> {
         let mut state = self.state.lock().unwrap();
         if state.is_open {
-            state.ime_state.apply_mode_command(ime_core::ModeCommand::SwitchKanaType);
+            state
+                .ime_state
+                .apply_mode_command(ime_core::ModeCommand::SwitchKanaType);
         }
         drop(state);
 
@@ -167,7 +154,7 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
     }
 
     /// LangBarItem のメニューが初期化されたときの処理。
-    /// 
+    ///
     /// _pmenu: メニューのポインタ
     ///
     /// 戻り値:
@@ -197,7 +184,9 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
 
         let hicon = create_text_icon(text);
         if hicon.0.is_null() {
-            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
         }
         Ok(hicon)
     }
@@ -243,10 +232,7 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
         let sink = punk
             .as_ref()
             .ok_or_else(|| {
-                windows::core::Error::new(
-                    windows::Win32::Foundation::E_INVALIDARG,
-                    "null punk",
-                )
+                windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "null punk")
             })?
             .cast::<ITfLangBarItemSink>()?;
 
@@ -270,10 +256,10 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
 }
 
 /// 文字を表示するアイコンを作成する。
-/// 
+///
 /// 引数
 /// * `text`: 表示する文字列
-/// 
+///
 /// 戻り値
 /// * `HICON`: 作成したアイコン
 fn create_text_icon(text: &str) -> HICON {
@@ -315,21 +301,15 @@ fn create_text_icon(text: &str) -> HICON {
         };
 
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hbm_color = match CreateDIBSection(
-            Some(hdc_screen),
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits,
-            None,
-            0,
-        ) {
-            Ok(bmp) => bmp,
-            Err(_) => {
-                let _ = DeleteDC(hdc_mem);
-                let _ = ReleaseDC(hwnd, hdc_screen);
-                return HICON(std::ptr::null_mut());
-            }
-        };
+        let hbm_color =
+            match CreateDIBSection(Some(hdc_screen), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) => bmp,
+                Err(_) => {
+                    let _ = DeleteDC(hdc_mem);
+                    let _ = ReleaseDC(hwnd, hdc_screen);
+                    return HICON(std::ptr::null_mut());
+                }
+            };
 
         let hbm_mask = CreateBitmap(w, h, 1, 1, None);
         if hbm_mask.0.is_null() {
@@ -382,7 +362,12 @@ fn create_text_icon(text: &str) -> HICON {
         let old_font = SelectObject(hdc_mem, HGDIOBJ(h_font.0));
 
         let h_black = CreateSolidBrush(COLORREF(0x00000000));
-        let rc = RECT { left: 0, top: 0, right: w, bottom: h };
+        let rc = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
         FillRect(hdc_mem, &rc, h_black);
         let _ = DeleteObject(HGDIOBJ(h_black.0));
 
@@ -390,7 +375,12 @@ fn create_text_icon(text: &str) -> HICON {
         let _ = SetTextColor(hdc_mem, COLORREF(0x00FFFFFF));
 
         let mut text_wide: Vec<u16> = text.encode_utf16().collect();
-        let mut rc_text = RECT { left: 0, top: 0, right: w, bottom: h };
+        let mut rc_text = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
         DrawTextW(
             hdc_mem,
             &mut text_wide,
@@ -430,7 +420,12 @@ fn create_text_icon(text: &str) -> HICON {
         let _ = SetBkMode(hdc_mask, TRANSPARENT);
         let _ = SetTextColor(hdc_mask, COLORREF(0x00000000));
 
-        let mut rc_mask = RECT { left: 0, top: 0, right: w, bottom: h };
+        let mut rc_mask = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
         DrawTextW(
             hdc_mask,
             &mut text_wide,
@@ -464,7 +459,6 @@ fn create_text_icon(text: &str) -> HICON {
     }
 }
 
-
 //. テスト
 #[cfg(test)]
 mod tests {
@@ -473,18 +467,42 @@ mod tests {
     #[test]
     fn test_mode_to_info_when_open() {
         assert_eq!(mode_to_info(InputMode::Hiragana, true), ("あ", "ひらがな"));
-        assert_eq!(mode_to_info(InputMode::FullWidthKatakana, true), ("ア", "全角カタカナ"));
-        assert_eq!(mode_to_info(InputMode::HalfWidthKatakana, true), ("ｱ", "半角カタカナ"));
-        assert_eq!(mode_to_info(InputMode::FullWidthAlphanumeric, true), ("Ａ", "全角英数"));
-        assert_eq!(mode_to_info(InputMode::HalfWidthAlphanumeric, true), ("_A", "半角英数"));
+        assert_eq!(
+            mode_to_info(InputMode::FullWidthKatakana, true),
+            ("ア", "全角カタカナ")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::HalfWidthKatakana, true),
+            ("ｱ", "半角カタカナ")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::FullWidthAlphanumeric, true),
+            ("Ａ", "全角英数")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::HalfWidthAlphanumeric, true),
+            ("_A", "半角英数")
+        );
     }
 
     #[test]
     fn test_mode_to_info_when_closed() {
         assert_eq!(mode_to_info(InputMode::Hiragana, false), ("A", "IMEオフ"));
-        assert_eq!(mode_to_info(InputMode::FullWidthKatakana, false), ("A", "IMEオフ"));
-        assert_eq!(mode_to_info(InputMode::HalfWidthKatakana, false), ("A", "IMEオフ"));
-        assert_eq!(mode_to_info(InputMode::FullWidthAlphanumeric, false), ("A", "IMEオフ"));
-        assert_eq!(mode_to_info(InputMode::HalfWidthAlphanumeric, false), ("A", "IMEオフ"));
+        assert_eq!(
+            mode_to_info(InputMode::FullWidthKatakana, false),
+            ("A", "IMEオフ")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::HalfWidthKatakana, false),
+            ("A", "IMEオフ")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::FullWidthAlphanumeric, false),
+            ("A", "IMEオフ")
+        );
+        assert_eq!(
+            mode_to_info(InputMode::HalfWidthAlphanumeric, false),
+            ("A", "IMEオフ")
+        );
     }
 }

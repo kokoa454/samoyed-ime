@@ -1,28 +1,25 @@
 use std::sync::{Arc, Mutex};
 
-use windows::core::{implement, BOOL, BSTR, GUID, Result as WinResult};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::UI::TextServices::{
-    ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfDocumentMgr,
-    ITfCandidateListUIElementBehavior, ITfCandidateListUIElementBehavior_Impl,
-    ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_SELECTION,
-    TF_CLUIE_STRING,
+    ITfCandidateListUIElement, ITfCandidateListUIElement_Impl, ITfCandidateListUIElementBehavior,
+    ITfCandidateListUIElementBehavior_Impl, ITfDocumentMgr, ITfUIElement_Impl, TF_CLUIE_COUNT,
+    TF_CLUIE_DOCUMENTMGR, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
+use windows::core::{BOOL, BSTR, GUID, Result as WinResult, implement};
 
 use crate::logging::log;
 
-
 pub const GUID_SAMOYED_CANDIDATE_UI: GUID = GUID::from_u128(0x4d3c4d89_6d4f_4dc1_8e1a_4b6a0d9e12a1); // 候補ウィンドウのGUID
-
 
 /// 候補ウィンドウの状態
 #[derive(Debug)]
 pub struct CandidateUiState {
     pub document_mgr: ITfDocumentMgr, // ドキュメントマネージャ
-    pub candidates: Vec<String>, // 候補文字列のリスト
-    pub selection: u32, // 選択中の候補インデックス
-    pub shown: bool, // 候補ウィンドウが表示されているかどうか
-    pub updated_flags: u32, // 更新されたフラグ
+    pub candidates: Vec<String>,      // 候補文字列のリスト
+    pub selection: u32,               // 選択中の候補インデックス
+    pub shown: bool,                  // 候補ウィンドウが表示されているかどうか
+    pub updated_flags: u32,           // 更新されたフラグ
 }
 
 /// 候補ウィンドウのUI要素
@@ -55,7 +52,7 @@ impl CandidateListUi {
     }
 
     /// 候補ウィンドウの状態を更新する。
-    /// 
+    ///
     /// 引数:
     /// * `state`: 候補ウィンドウの状態
     /// * `candidates`: 更新する候補文字列のリスト
@@ -64,16 +61,14 @@ impl CandidateListUi {
         let mut state = state.lock().unwrap();
         state.candidates = candidates;
         state.selection = selection as u32;
-        state.updated_flags = TF_CLUIE_COUNT
-            | TF_CLUIE_DOCUMENTMGR
-            | TF_CLUIE_SELECTION
-            | TF_CLUIE_STRING;
+        state.updated_flags =
+            TF_CLUIE_COUNT | TF_CLUIE_DOCUMENTMGR | TF_CLUIE_SELECTION | TF_CLUIE_STRING;
     }
 }
 
 impl ITfUIElement_Impl for CandidateListUi_Impl {
     /// 候補ウィンドウの説明を取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `WinResult<BSTR>`: 候補ウィンドウの説明文字列
     fn GetDescription(&self) -> WinResult<BSTR> {
@@ -81,7 +76,7 @@ impl ITfUIElement_Impl for CandidateListUi_Impl {
     }
 
     /// 候補ウィンドウのGUIDを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `WinResult<GUID>`: 候補ウィンドウのGUID
     fn GetGUID(&self) -> WinResult<GUID> {
@@ -89,19 +84,22 @@ impl ITfUIElement_Impl for CandidateListUi_Impl {
     }
 
     /// 候補ウィンドウを表示または非表示にする。
-    /// 
+    ///
     /// 引数:
     /// * `bshow`: 表示する場合はTRUE、非表示にする場合はFALSE
     /// 戻り値:
     /// * `WinResult<()>`: 成功時はOk、失敗時はErr
     fn Show(&self, bshow: BOOL) -> WinResult<()> {
-        log(&format!("[SamoyedIME] Candidate UI Show: {}", bshow.as_bool()));
+        log(&format!(
+            "[SamoyedIME] Candidate UI Show: {}",
+            bshow.as_bool()
+        ));
         self.state.lock().unwrap().shown = bshow.as_bool();
         Ok(())
     }
 
     /// 候補ウィンドウが表示されているかどうかを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `WinResult<BOOL>`: 表示されている場合はTRUE、非表示の場合はFALSE
     fn IsShown(&self) -> WinResult<BOOL> {
@@ -218,7 +216,7 @@ impl ITfCandidateListUIElement_Impl for CandidateListUi_Impl {
 
 impl ITfCandidateListUIElementBehavior_Impl for CandidateListUi_Impl {
     /// アプリケーションから選択候補を変更されたときに呼ばれる。
-    /// 
+    ///
     /// 引数:
     /// * `nindex`: 選択された候補のインデックス
     /// 戻り値:
@@ -229,12 +227,15 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateListUi_Impl {
             return Err(windows::core::Error::from_hresult(E_INVALIDARG));
         }
         state.selection = nindex;
-        log(&format!("[SamoyedIME] Candidate UI SetSelection: {}", nindex));
+        log(&format!(
+            "[SamoyedIME] Candidate UI SetSelection: {}",
+            nindex
+        ));
         Ok(())
     }
 
     /// アプリケーションから現在の候補を確定するときに呼ばれる。
-    /// 
+    ///
     /// 戻り値:
     /// * `WinResult<()>`: 成功時はOk、失敗時はErr
     fn Finalize(&self) -> WinResult<()> {
@@ -244,7 +245,7 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateListUi_Impl {
     }
 
     /// アプリケーションから候補一覧を中止するときに呼ばれる。
-    /// 
+    ///
     /// 戻り値:
     /// * `WinResult<()>`: 成功時はOk、失敗時はErr
     fn Abort(&self) -> WinResult<()> {
