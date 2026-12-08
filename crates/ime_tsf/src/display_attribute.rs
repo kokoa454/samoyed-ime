@@ -1,15 +1,15 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_FALSE};
+use windows::Win32::Foundation::{COLORREF, E_INVALIDARG, E_NOTIMPL, S_FALSE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_PROP_ATTRIBUTE, IEnumTfDisplayAttributeInfo,
     IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfContext, ITfDisplayAttributeInfo,
     ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfProperty, ITfRange, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED, TF_CT_NONE,
-    TF_DA_COLOR, TF_DISPLAYATTRIBUTE, TF_LS_DOT, TF_LS_SOLID,
+    ITfProperty, ITfRange, TF_ATTR_CONVERTED, TF_ATTR_INPUT, TF_ATTR_TARGET_CONVERTED,
+    TF_CT_COLORREF, TF_CT_NONE, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_LS_SOLID,
 };
 use windows::core::{BOOL, BSTR, Error, GUID, Result as WinResult, implement};
 
@@ -21,6 +21,24 @@ pub const GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED: GUID =
     GUID::from_u128(0xa4f8d227_d779_4bc2_849a_e1bc13e3db67); // 変換中・注目文節用属性GUID（太実線下線）
 pub const GUID_SAMOYED_DISPLAY_ATTR_CONVERTED: GUID =
     GUID::from_u128(0xf1f8da8c_5f80_4cf9_9db8_028f80cb5a92); // 変換中・非注目文節用属性GUID（細実線下線）
+
+/// RGB色からTSFの表示属性用カラーを生成する。
+///
+/// 引数:
+/// * `r`: 赤成分（0-255）
+/// * `g`: 緑成分（0-255）
+/// * `b`: 青成分（0-255）
+///
+/// 戻り値:
+/// * `TF_DA_COLOR`: TF_DA_COLOR構造体
+fn display_color(r: u8, g: u8, b: u8) -> TF_DA_COLOR {
+    TF_DA_COLOR {
+        r#type: TF_CT_COLORREF,
+        Anonymous: TF_DA_COLOR_0 {
+            cr: COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16)),
+        },
+    }
+}
 
 /// 属性データ定義
 #[derive(Clone)]
@@ -52,12 +70,9 @@ impl DisplayAttributeInfo {
                         r#type: TF_CT_NONE,
                         Anonymous: Default::default(),
                     },
-                    lsStyle: TF_LS_DOT,
+                    lsStyle: TF_LS_SOLID,
                     fBoldLine: BOOL(0),
-                    crLine: TF_DA_COLOR {
-                        r#type: TF_CT_NONE,
-                        Anonymous: Default::default(),
-                    },
+                    crLine: display_color(56, 169, 232),
                     bAttr: TF_ATTR_INPUT,
                 },
             },
@@ -80,11 +95,8 @@ impl DisplayAttributeInfo {
                         Anonymous: Default::default(),
                     },
                     lsStyle: TF_LS_SOLID,
-                    fBoldLine: BOOL(1),
-                    crLine: TF_DA_COLOR {
-                        r#type: TF_CT_NONE,
-                        Anonymous: Default::default(),
-                    },
+                    fBoldLine: BOOL(0),
+                    crLine: display_color(57, 134, 215),
                     bAttr: TF_ATTR_TARGET_CONVERTED,
                 },
             },
@@ -108,10 +120,7 @@ impl DisplayAttributeInfo {
                     },
                     lsStyle: TF_LS_SOLID,
                     fBoldLine: BOOL(0),
-                    crLine: TF_DA_COLOR {
-                        r#type: TF_CT_NONE,
-                        Anonymous: Default::default(),
-                    },
+                    crLine: display_color(160, 168, 181),
                     bAttr: TF_ATTR_CONVERTED,
                 },
             },

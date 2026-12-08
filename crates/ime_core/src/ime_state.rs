@@ -745,6 +745,35 @@ impl ImeState {
         self.dictionary_conversion.is_some()
     }
 
+    /// 現在の辞書変換結果について、表示属性を設定する文節範囲を取得する。
+    ///
+    /// 戻り値:
+    /// * Some(Vec<(開始位置, 終了位置, 選択中かどうか)>)
+    /// * None: 辞書変換中ではない場合
+    pub fn get_dictionary_display_segments(&self) -> Option<Vec<(usize, usize, bool)>> {
+        let conversion = self.dictionary_conversion.as_ref()?;
+        let path = conversion.current_path()?;
+
+        let mut segments = Vec::with_capacity(path.segments.len());
+        let mut start_utf16 = 0usize;
+
+        for (index, segment) in path.segments.iter().enumerate() {
+            let candidate = segment.selected_candidate()?;
+
+            let end_utf16 = start_utf16.checked_add(candidate.surface.encode_utf16().count())?;
+
+            segments.push((
+                start_utf16,
+                end_utf16,
+                index == self.dictionary_segment_index,
+            ));
+
+            start_utf16 = end_utf16;
+        }
+
+        Some(segments)
+    }
+
     /// 辞書変換中の候補を次へ進める。
     ///
     /// 戻り値:
@@ -3763,5 +3792,54 @@ mod tests {
 
         assert!(!state.select_next_dictionary_path());
         assert!(!state.select_previous_dictionary_path());
+    }
+
+    #[test]
+    fn test_dictionary_display_segments_track_selected_surface_ranges() {
+        let mut state = ImeState::new();
+
+        for ch in "kisyagakisyadekaeru".chars() {
+            state.input_char(ch);
+        }
+
+        state.input_space(false);
+
+        let text = state.get_display_text();
+
+        let segments = state
+            .get_dictionary_display_segments()
+            .expect("辞書変換中なので文節範囲が取得できるはず");
+
+        assert!(segments.len() >= 2);
+
+        // 最初の文節は先頭から始まる。
+        assert_eq!(segments[0].0, 0);
+
+        // 各文節の範囲が連続している。
+        for pair in segments.windows(2) {
+            assert_eq!(pair[0].1, pair[1].0);
+        }
+
+        // 最後の文節の終端は表示文字列のUTF-16長と一致する。
+        assert_eq!(segments.last().unwrap().1, text.encode_utf16().count());
+
+        // 初期状態では先頭の文節が選択されている。
+        assert_eq!(
+            segments.iter().position(|(_, _, selected)| *selected),
+            Some(0)
+        );
+
+        // 次の文節へ移動する。
+        assert!(state.move_to_next_dictionary_segment());
+
+        let segments = state
+            .get_dictionary_display_segments()
+            .expect("文節移動後も範囲を取得できるはず");
+
+        // 2番目の文節が選択状態になっている。
+        assert_eq!(
+            segments.iter().position(|(_, _, selected)| *selected),
+            Some(1)
+        );
     }
 }

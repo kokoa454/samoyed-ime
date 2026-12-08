@@ -1,13 +1,18 @@
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
-    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DeleteObject, DrawTextW, EndPaint, FillRect, HGDIOBJ,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
+    DRAW_TEXT_FORMAT, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, HGDIOBJ,
+    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SRCCOPY, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfContext, ITfEditSession, ITfEditSession_Impl, ITfSource, ITfTextLayoutSink,
@@ -15,9 +20,10 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect, HWND_MESSAGE,
-    HWND_TOPMOST, IsWindow, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_ERASEBKGND,
-    WM_NCDESTROY, WM_PAINT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, IsWindow, KillTimer, LWA_ALPHA, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement, w};
 
@@ -30,14 +36,26 @@ const CANDIDATE_VERTICAL_PADDING: i32 = 6; // 候補一覧の上下余白
 const MAX_VISIBLE_CANDIDATES: usize = 8; // 一度に表示する候補の最大数
 const WM_UPDATE_CANDIDATE_WINDOW: u32 = WM_APP + 1; // 候補ウィンドウの更新メッセージ
 const WM_HIDE_CANDIDATE_WINDOW: u32 = WM_APP + 2; // 候補ウィンドウの非表示メッセージ
+const FADE_TIMER_ID: usize = 1; // フェードアウトタイマーのID
+const FADE_TIMER_INTERVAL_MS: u32 = 16; // フェードアウトタイマーの間隔（16ms ≈ 60FPS）
+const FADE_STEP: u8 = 32; // フェードアウト時のアルファ値の減少量（0-255）
 
 /// 候補ウィンドウの状態
 struct WindowState {
-    task_window: Option<isize>,      // タスクウィンドウのハンドル
-    candidate_window: Option<isize>, // 候補ウィンドウのハンドル
-    rect: RECT,                      // 候補ウィンドウの位置とサイズ
-    candidates: Vec<String>,         // 候補文字列のリスト
-    selection: usize,                // 選択中の候補インデックス
+    task_window: Option<isize>,                   // タスクウィンドウのハンドル
+    candidate_window: Option<isize>,              // 候補ウィンドウのハンドル
+    rect: RECT,                                   // 候補ウィンドウの位置とサイズ
+    candidates: Vec<String>,                      // 候補文字列のリスト
+    selection: usize,                             // 選択中の候補インデックス
+    visible: bool,                                // ウィンドウが表示状態か
+    fade_alpha: u8,                               // 現在の透明度
+    fade_target: u8,                              // 目標透明度
+    animation_timer_active: bool,                 // フェード用タイマーが動作中か
+    selection_y: f32,                             // 選択ハイライトの現在位置
+    selection_target_y: f32,                      // 選択ハイライトの目標位置
+    selection_animation_active: bool,             // 選択位置のアニメーション中か
+    applied_bounds: Option<(i32, i32, i32, i32)>, // 実際に設定したウィンドウ位置とサイズ
+    anchor_locked: bool,                          // 表示中の候補ウィンドウの位置を固定する
 }
 
 static STATE: OnceLock<Mutex<WindowState>> = OnceLock::new(); // 候補ウィンドウの状態を保持するシングルトン
@@ -54,6 +72,15 @@ fn state() -> &'static Mutex<WindowState> {
             rect: RECT::default(),
             candidates: Vec::new(),
             selection: 0,
+            visible: false,
+            fade_alpha: 0,
+            fade_target: 0,
+            animation_timer_active: false,
+            selection_y: 0.0,
+            selection_target_y: 0.0,
+            selection_animation_active: false,
+            applied_bounds: None,
+            anchor_locked: false,
         })
     })
 }
@@ -365,6 +392,30 @@ fn defer_until_layout(
     Ok(())
 }
 
+/// 選択中の候補が表示領域内で占めるY座標を取得する。
+///
+/// 引数:
+/// * `candidate_count`: 候補の総数
+/// * `selection`: 選択中の候補インデックス
+///
+/// 戻り値:
+/// * `f32`: 選択中の候補のY座標（ピクセル単位）
+fn selection_row_top(candidate_count: usize, selection: usize) -> f32 {
+    let visible_count = candidate_count.min(MAX_VISIBLE_CANDIDATES).max(1);
+
+    let start_index = if candidate_count > visible_count {
+        selection
+            .saturating_sub(visible_count.saturating_sub(1))
+            .min(candidate_count - visible_count)
+    } else {
+        0
+    };
+
+    let visible_index = selection.saturating_sub(start_index).min(visible_count - 1);
+
+    (CANDIDATE_VERTICAL_PADDING + visible_index as i32 * CANDIDATE_ROW_HEIGHT) as f32
+}
+
 /// 候補ウィンドウの位置と候補情報を更新し、表示を要求する。
 ///
 /// 引数:
@@ -387,9 +438,32 @@ fn queue_candidate_window_update(
             return Ok(());
         };
 
-        state.rect = rect;
+        let selection = selection.min(candidates.len().saturating_sub(1));
+        let target_y = selection_row_top(candidates.len(), selection);
+
+        let new_anchor = !state.anchor_locked || !state.visible || state.fade_target == 0;
+
+        // 新しい表示セッションのときだけ位置を取得
+        if new_anchor {
+            state.rect = rect;
+            state.applied_bounds = None;
+            state.anchor_locked = true;
+        }
+
+        // 同じ候補一覧の選択変更だけアニメーション
+        let same_candidate_list = state.candidates == candidates;
+
+        if state.visible && !new_anchor && same_candidate_list {
+            state.selection_target_y = target_y;
+            state.selection_animation_active = (state.selection_y - target_y).abs() > 0.5;
+        } else {
+            state.selection_y = target_y;
+            state.selection_target_y = target_y;
+            state.selection_animation_active = false;
+        }
+
         state.candidates = candidates.to_vec();
-        state.selection = selection.min(candidates.len().saturating_sub(1));
+        state.selection = selection;
 
         task_window
     };
@@ -463,7 +537,7 @@ pub fn initialize() -> WinResult<()> {
         );
 
         let candidate_window = match CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
             w!("STATIC"),
             w!("Samoyed IME candidates"),
             WS_POPUP,
@@ -482,6 +556,28 @@ pub fn initialize() -> WinResult<()> {
                 return Err(error);
             }
         };
+
+        // DWMに候補ウィンドウの角丸を指定
+        let corner_preference = DWMWCP_ROUNDSMALL;
+
+        match {
+            DwmSetWindowAttribute(
+                candidate_window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_preference as *const _ as *const c_void,
+                std::mem::size_of_val(&corner_preference) as u32,
+            )
+        } {
+            Ok(()) => {
+                log("[SamoyedIME] Rounded window corners enabled");
+            }
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Rounded window corners unavailable: {:?}",
+                    error
+                ));
+            }
+        }
 
         SetWindowLongPtrW(
             candidate_window,
@@ -585,6 +681,10 @@ fn defer_candidate_window_until_layout(
 /// 候補ウィンドウを非表示にする。
 pub fn hide() {
     cancel_layout_subscription();
+
+    // 次の候補表示では新しい位置を取得
+    state().lock().unwrap().anchor_locked = false;
+
     post_hide_candidate_window();
 }
 
@@ -593,13 +693,25 @@ pub fn shutdown() {
     // Deactivate時にContextとSinkの参照を残さない
     cancel_layout_subscription();
 
-    let state = state().lock().unwrap();
+    let mut state = state().lock().unwrap();
 
     if let Some(candidate_window) = state.candidate_window {
+        let hwnd = HWND(candidate_window as *mut _);
+
         unsafe {
-            let _ = ShowWindow(HWND(candidate_window as *mut _), SW_HIDE);
+            let _ = KillTimer(Some(hwnd), FADE_TIMER_ID);
+            let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
+
+    state.visible = false;
+    state.fade_alpha = 0;
+    state.fade_target = 0;
+    state.animation_timer_active = false;
+    state.selection_animation_active = false;
+    state.selection_y = state.selection_target_y;
+    state.anchor_locked = false;
+    state.applied_bounds = None;
 }
 
 /// 候補ウィンドウのタスクウィンドウのメッセージプロシージャ
@@ -652,21 +764,61 @@ unsafe extern "system" fn candidate_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        WM_TIMER if wparam.0 == FADE_TIMER_ID => {
+            advance_candidate_window_animations(hwnd);
+            LRESULT(0)
+        }
+
         WM_PAINT => {
-            log("[SamoyedIME] candidate_window_proc: WM_PAINT begin");
             let mut paint = Default::default();
             let hdc = BeginPaint(hwnd, &mut paint);
 
-            log("[SamoyedIME] candidate_window_proc: before paint_candidates");
-            paint_candidates(hdc, hwnd);
-            log("[SamoyedIME] candidate_window_proc: after paint_candidates");
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+
+            let width = client.right - client.left;
+            let height = client.bottom - client.top;
+
+            if width > 0 && height > 0 {
+                // メモリDCを作成する。
+                let memory_dc = CreateCompatibleDC(Some(hdc));
+
+                if !memory_dc.0.is_null() {
+                    let bitmap = CreateCompatibleBitmap(hdc, width, height);
+
+                    if !bitmap.0.is_null() {
+                        // ビットマップをメモリDCに選択
+                        let previous_bitmap = SelectObject(memory_dc, HGDIOBJ(bitmap.0));
+
+                        // メモリDCに全体を描画
+                        paint_candidates(memory_dc, hwnd);
+
+                        // 完成した画像を画面に一度だけ転送
+                        let _ = BitBlt(hdc, 0, 0, width, height, Some(memory_dc), 0, 0, SRCCOPY);
+
+                        // GDIオブジェクトを元に戻して解放
+                        let _ = SelectObject(memory_dc, previous_bitmap);
+                        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                    } else {
+                        // メモリビットマップ作成に失敗した場合のフォールバック
+                        paint_candidates(hdc, hwnd);
+                    }
+
+                    let _ = DeleteDC(memory_dc);
+                } else {
+                    // メモリDC作成に失敗した場合のフォールバック
+                    paint_candidates(hdc, hwnd);
+                }
+            }
 
             let _ = EndPaint(hwnd, &paint);
-            log("[SamoyedIME] candidate_window_proc: WM_PAINT end");
             LRESULT(0)
         }
+
         WM_ERASEBKGND => LRESULT(1),
+
         WM_NCDESTROY => DefWindowProcW(hwnd, message, wparam, lparam),
+
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
 }
@@ -674,61 +826,252 @@ unsafe extern "system" fn candidate_window_proc(
 /// 候補ウィンドウを更新する。
 ///
 /// 引数:
-/// * `show`: 候補ウィンドウを表示するかどうか
+/// * `show`: trueならフェードインして表示、falseならフェードアウトして非表示
 fn refresh_candidate_window(show: bool) {
-    log("[SamoyedIME] refresh_candidate_window: begin");
+    let (handle, rect, candidates, alpha, start_timer, should_show_window, should_position, bounds) = {
+        let mut state = state().lock().unwrap();
 
-    let (handle, rect, candidates, selection) = {
-        let state = state().lock().unwrap();
-        (
-            state.candidate_window,
-            state.rect,
-            state.candidates.clone(),
-            state.selection,
-        )
-    };
-
-    let Some(handle) = handle else {
-        return;
-    };
-
-    let hwnd = HWND(handle as *mut _);
-
-    unsafe {
-        if !show {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+        let Some(handle) = state.candidate_window else {
             return;
+        };
+
+        // 更新前の表示状態を保存
+        let was_visible = state.visible;
+
+        if show {
+            // 新しく表示するときだけ透明度を初期化
+            if !was_visible {
+                state.fade_alpha = 0;
+                state.visible = true;
+            }
+
+            state.fade_target = 255;
+        } else {
+            if !was_visible {
+                return;
+            }
+
+            state.fade_target = 0;
         }
 
-        // 表示する候補数に応じて高さを計算
-        // ヘッダーとフッターは設けず、候補一覧をコンパクトに表示
-        let visible_count = candidates.len().min(MAX_VISIBLE_CANDIDATES).max(1);
+        let visible_count = state.candidates.len().min(MAX_VISIBLE_CANDIDATES).max(1);
+
         let height = (visible_count as i32 * CANDIDATE_ROW_HEIGHT + CANDIDATE_VERTICAL_PADDING * 2)
             .clamp(
                 CANDIDATE_ROW_HEIGHT + CANDIDATE_VERTICAL_PADDING * 2,
                 MAX_CANDIDATE_HEIGHT,
             );
 
-        log("[SamoyedIME] refresh: before SetWindowPos");
-        let result = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            rect.left,
-            rect.bottom,
-            CANDIDATE_WIDTH,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        log(&format!(
-            "[SamoyedIME] refresh: after SetWindowPos, result={:?}",
-            result
-        ));
+        let bounds = (state.rect.left, state.rect.bottom, CANDIDATE_WIDTH, height);
 
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = InvalidateRect(Some(hwnd), None, false);
+        // 位置が2px以上変化した場合、またはサイズが変わった場合だけ移動
+        let should_position = show
+            && state.applied_bounds.is_none_or(|old| {
+                (old.0 - bounds.0).abs() >= 2
+                    || (old.1 - bounds.1).abs() >= 2
+                    || old.2 != bounds.2
+                    || old.3 != bounds.3
+            });
+
+        let needs_animation =
+            state.fade_alpha != state.fade_target || state.selection_animation_active;
+
+        let start_timer = needs_animation && !state.animation_timer_active;
+
+        if start_timer {
+            state.animation_timer_active = true;
+        }
+
+        (
+            handle,
+            state.rect,
+            state.candidates.clone(),
+            state.fade_alpha,
+            start_timer,
+            show && !was_visible,
+            should_position,
+            bounds,
+        )
+    };
+
+    let hwnd = HWND(handle as *mut _);
+
+    unsafe {
+        if show {
+            // 初回表示時だけ透明度を初期化
+            if should_show_window {
+                if let Err(error) = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA)
+                {
+                    log(&format!(
+                        "[SamoyedIME] Initial window alpha failed: {:?}",
+                        error
+                    ));
+                }
+            }
+
+            // 実際に位置やサイズが変化した場合のみ配置を更新
+            if should_position {
+                match SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    bounds.0,
+                    bounds.1,
+                    bounds.2,
+                    bounds.3,
+                    SWP_NOACTIVATE,
+                ) {
+                    Ok(()) => {
+                        let mut state = state().lock().unwrap();
+                        state.applied_bounds = Some(bounds);
+                    }
+                    Err(error) => {
+                        log(&format!(
+                            "[SamoyedIME] Candidate window positioning failed: {:?}",
+                            error
+                        ));
+                    }
+                }
+            }
+
+            // 既に表示中ならShowWindowを繰り返さない
+            if should_show_window {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+
+            // 候補文字列と選択位置を再描画
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+
+        // フェード・選択ハイライトのタイマーを開始
+        if start_timer {
+            let timer = SetTimer(Some(hwnd), FADE_TIMER_ID, FADE_TIMER_INTERVAL_MS, None);
+
+            if timer == 0 {
+                log("[SamoyedIME] Animation timer creation failed");
+                finish_candidate_window_fade(hwnd);
+            }
+        }
     }
 
-    let _ = selection;
+    let _ = rect;
+    let _ = candidates;
+}
+
+/// タイマーが使えない場合、アニメーションを即座に完了させる。
+///
+/// 引数:
+/// * `hwnd`: 候補ウィンドウのハンドル
+fn finish_candidate_window_fade(hwnd: HWND) {
+    let (alpha, should_hide) = {
+        let mut state = state().lock().unwrap();
+
+        let alpha = state.fade_target;
+        let should_hide = alpha == 0;
+
+        state.fade_alpha = alpha;
+        state.animation_timer_active = false;
+
+        if should_hide {
+            state.visible = false;
+            state.anchor_locked = false;
+            state.applied_bounds = None;
+        }
+
+        (alpha, should_hide)
+    };
+
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+
+        if should_hide {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// フェードと選択ハイライトのアニメーションを更新する。
+///
+/// 引数:
+/// * `hwnd`: 候補ウィンドウのハンドル
+fn advance_candidate_window_animations(hwnd: HWND) {
+    let (alpha, alpha_changed, selection_changed, finished, should_hide) = {
+        let mut state = state().lock().unwrap();
+
+        let old_alpha = state.fade_alpha;
+
+        let target_alpha = state.fade_target;
+
+        state.fade_alpha = if state.fade_alpha < target_alpha {
+            state.fade_alpha.saturating_add(FADE_STEP).min(target_alpha)
+        } else {
+            state.fade_alpha.saturating_sub(FADE_STEP).max(target_alpha)
+        };
+
+        let alpha_changed = old_alpha != state.fade_alpha;
+
+        let old_y = state.selection_y;
+
+        if state.selection_animation_active {
+            let difference = state.selection_target_y - state.selection_y;
+
+            if difference.abs() < 0.8 {
+                state.selection_y = state.selection_target_y;
+                state.selection_animation_active = false;
+            } else {
+                state.selection_y += difference * 0.35;
+            }
+        }
+
+        let selection_changed = (old_y - state.selection_y).abs() > 0.1;
+
+        let fade_finished = state.fade_alpha == target_alpha;
+        let should_hide = fade_finished && target_alpha == 0;
+
+        if should_hide {
+            state.visible = false;
+            state.anchor_locked = false;
+            state.applied_bounds = None;
+            state.selection_animation_active = false;
+            state.selection_y = state.selection_target_y;
+        }
+
+        let finished = fade_finished && !state.selection_animation_active;
+
+        if finished {
+            state.animation_timer_active = false;
+        }
+
+        (
+            state.fade_alpha,
+            alpha_changed,
+            selection_changed,
+            finished,
+            should_hide,
+        )
+    };
+
+    unsafe {
+        if alpha_changed {
+            if let Err(error) = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA) {
+                log(&format!(
+                    "[SamoyedIME] Candidate window alpha update failed: {:?}",
+                    error
+                ));
+            }
+        }
+
+        if selection_changed {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+
+        if finished {
+            let _ = KillTimer(Some(hwnd), FADE_TIMER_ID);
+        }
+
+        if should_hide {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
 }
 
 /// RGBの各成分からCOLORREFを生成する。
@@ -813,9 +1156,9 @@ unsafe fn paint_candidates(hdc: windows::Win32::Graphics::Gdi::HDC, hwnd: HWND) 
     let _ = GetClientRect(hwnd, &mut client);
 
     // 描画中にMutexを保持しないよう、必要な状態をコピー
-    let (candidates, selection) = {
+    let (candidates, selection, selection_y) = {
         let state = state().lock().unwrap();
-        (state.candidates.clone(), state.selection)
+        (state.candidates.clone(), state.selection, state.selection_y)
     };
 
     // 背景と選択行の色を抑えめに
@@ -891,6 +1234,30 @@ unsafe fn paint_candidates(hdc: windows::Win32::Graphics::Gdi::HDC, hwnd: HWND) 
         0
     };
 
+    // 現在位置に選択ハイライトを描画する。
+    let row_top = selection_y.round() as i32;
+
+    let row_rect = RECT {
+        left: 5,
+        top: row_top,
+        right: client.right - 5,
+        bottom: row_top + CANDIDATE_ROW_HEIGHT - 2,
+    };
+
+    fill_rounded_rect(hdc, &row_rect, selected_color, 9);
+
+    // 左側のアクセントライン
+    let accent_rect = RECT {
+        left: row_rect.left + 1,
+        top: row_rect.top + 7,
+        right: row_rect.left + 3,
+        bottom: row_rect.bottom - 7,
+    };
+
+    let accent_brush = CreateSolidBrush(accent_color);
+    let _ = FillRect(hdc, &accent_rect, accent_brush);
+    let _ = DeleteObject(HGDIOBJ(accent_brush.0));
+
     for (visible_index, (index, candidate)) in candidates
         .iter()
         .enumerate()
@@ -900,27 +1267,6 @@ unsafe fn paint_candidates(hdc: windows::Win32::Graphics::Gdi::HDC, hwnd: HWND) 
     {
         let top = CANDIDATE_VERTICAL_PADDING + visible_index as i32 * CANDIDATE_ROW_HEIGHT;
         let selected = index == selection;
-
-        // 選択行だけに薄い背景と細いアクセントを付ける
-        if selected {
-            let row_rect = RECT {
-                left: 5,
-                top,
-                right: client.right - 5,
-                bottom: top + CANDIDATE_ROW_HEIGHT - 2,
-            };
-            fill_rounded_rect(hdc, &row_rect, selected_color, 7);
-
-            let accent_rect = RECT {
-                left: row_rect.left + 1,
-                top: row_rect.top + 7,
-                right: row_rect.left + 3,
-                bottom: row_rect.bottom - 7,
-            };
-            let accent_brush = CreateSolidBrush(accent_color);
-            let _ = FillRect(hdc, &accent_rect, accent_brush);
-            let _ = DeleteObject(HGDIOBJ(accent_brush.0));
-        }
 
         // 番号はバッジにせず、左側に小さく控えめに配置
         let mut number_rect = RECT {

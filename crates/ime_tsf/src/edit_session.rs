@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use ime_core::{ImeState, InputMode, ModeCommand};
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
-    ITfEditSession, ITfEditSession_Impl, ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END,
+    ITfEditSession, ITfEditSession_Impl, ITfRange, ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END,
     TF_ANCHOR_START, TF_SELECTION,
 };
 use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement};
@@ -13,7 +13,8 @@ use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement};
 use crate::candidate_ui::CandidateListUi;
 use crate::candidate_window;
 use crate::display_attribute::{
-    GUID_SAMOYED_DISPLAY_ATTR_INPUT, clear_display_attribute, set_display_attribute,
+    GUID_SAMOYED_DISPLAY_ATTR_CONVERTED, GUID_SAMOYED_DISPLAY_ATTR_INPUT,
+    GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED, clear_display_attribute, set_display_attribute,
 };
 use crate::logging::log;
 use crate::text_input_processor::SharedState;
@@ -318,6 +319,10 @@ impl SamoyedIMEEditSession {
 
         let text_changed = current_text != next_text;
         let cursor_changed = current_cursor_pos != next_cursor_pos;
+
+        let display_attributes_changed = current_state.get_dictionary_display_segments()
+            != next_state.get_dictionary_display_segments();
+
         let state_changed = current_state != next_state;
 
         if !state_changed {
@@ -344,6 +349,10 @@ impl SamoyedIMEEditSession {
             }
 
             let composition = unsafe { self.start_composition(ec, &next_text, next_cursor_pos)? };
+
+            unsafe {
+                self.update_composition_display_attributes(ec, &composition, &next_state);
+            }
 
             let composition_for_window = composition.clone();
             let mut state = self.state.lock().unwrap();
@@ -405,6 +414,13 @@ impl SamoyedIMEEditSession {
             }
         }
 
+        // 文字列または文節の選択状態が変化した場合、表示属性を更新する
+        if text_changed || display_attributes_changed {
+            unsafe {
+                self.update_composition_display_attributes(ec, &composition, &next_state);
+            }
+        }
+
         // テキストまたはカーソルが変化した場合にSelectionを更新する
         if text_changed || cursor_changed {
             let cursor_pos_utf16 = Self::cursor_pos_to_utf16(&next_text, next_cursor_pos);
@@ -442,6 +458,156 @@ impl SamoyedIMEEditSession {
         }
 
         Ok(())
+    }
+
+    /// Compositionの表示属性を現在のIME状態に合わせて更新する。
+    ///
+    /// 辞書変換中:
+    /// - 選択中の文節: TARGET_CONVERTED
+    /// - その他の文節: CONVERTED
+    ///
+    /// 通常入力中:
+    /// - Composition全体: INPUT
+    unsafe fn update_composition_display_attributes(
+        &self,
+        ec: u32,
+        composition: &ITfComposition,
+        ime_state: &ImeState,
+    ) {
+        let range = match unsafe { composition.GetRange() } {
+            Ok(range) => range,
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Failed to get composition range: {:?}",
+                    error
+                ));
+                return;
+            }
+        };
+
+        // 古い表示属性をすべて削除する。
+        if let Err(error) = clear_display_attribute(&self.context, ec, &range) {
+            log(&format!(
+                "[SamoyedIME] Failed to clear display attributes: {:?}",
+                error
+            ));
+            return;
+        }
+
+        // 辞書変換中でなければComposition全体を点線にする。
+        let Some(segments) = ime_state
+            .get_dictionary_display_segments()
+            .filter(|segments| !segments.is_empty())
+        else {
+            if let Err(error) =
+                set_display_attribute(&self.context, ec, &range, &GUID_SAMOYED_DISPLAY_ATTR_INPUT)
+            {
+                log(&format!(
+                    "[SamoyedIME] Failed to set input display attribute: {:?}",
+                    error
+                ));
+            }
+
+            return;
+        };
+
+        // 文節ごとに表示属性を設定する。
+        for (start_utf16, end_utf16, is_selected) in segments {
+            if start_utf16 >= end_utf16 {
+                continue;
+            }
+
+            let segment_range = match unsafe {
+                Self::create_composition_subrange(&range, ec, start_utf16, end_utf16)
+            } {
+                Ok(Some(range)) => range,
+                Ok(None) => {
+                    log("[SamoyedIME] Failed to create exact segment range");
+                    continue;
+                }
+                Err(error) => {
+                    log(&format!(
+                        "[SamoyedIME] Failed to create segment range: {:?}",
+                        error
+                    ));
+                    continue;
+                }
+            };
+
+            let attribute_guid = if is_selected {
+                &GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED
+            } else {
+                &GUID_SAMOYED_DISPLAY_ATTR_CONVERTED
+            };
+
+            if let Err(error) =
+                set_display_attribute(&self.context, ec, &segment_range, attribute_guid)
+            {
+                log(&format!(
+                    "[SamoyedIME] Failed to set segment display attribute: {:?}",
+                    error
+                ));
+            }
+        }
+    }
+
+    /// Composition内の指定されたUTF-16範囲を取得する。
+    ///
+    /// start_utf16: 開始位置
+    /// end_utf16: 終了位置
+    ///
+    /// 戻り値:
+    /// - Some(range): 正確な範囲を取得できた場合
+    /// - None: 指定位置まで移動できなかった場合
+    unsafe fn create_composition_subrange(
+        composition_range: &ITfRange,
+        ec: u32,
+        start_utf16: usize,
+        end_utf16: usize,
+    ) -> WinResult<Option<ITfRange>> {
+        let (Ok(start), Ok(end)) = (i32::try_from(start_utf16), i32::try_from(end_utf16)) else {
+            log("[SamoyedIME] Display attribute range exceeds i32");
+            return Ok(None);
+        };
+
+        if start >= end {
+            return Ok(None);
+        }
+
+        let range = unsafe { composition_range.Clone()? };
+
+        unsafe {
+            // Compositionの先頭位置に両端を合わせる
+            range.Collapse(ec, TF_ANCHOR_START)?;
+
+            // 終了位置までEndアンカーを移動する
+            let mut shifted_end = 0;
+
+            range.ShiftEnd(ec, end, &mut shifted_end, null())?;
+
+            if shifted_end != end {
+                log(&format!(
+                    "[SamoyedIME] End anchor shift mismatch: requested={}, actual={}",
+                    end, shifted_end
+                ));
+                return Ok(None);
+            }
+
+            // 開始位置までStartアンカーを移動する
+            let mut shifted_start = 0;
+
+            range.ShiftStart(ec, start, &mut shifted_start, null())?;
+
+            if shifted_start != start {
+                log(&format!(
+                    "[SamoyedIME] Start anchor shift mismatch: requested={}, actual={}",
+                    start, shifted_start
+                ));
+                return Ok(None);
+            }
+        }
+
+        Ok(Some(range))
     }
 
     /// 候補一覧UIを現在のime_core状態へ同期する。
@@ -600,12 +766,6 @@ impl SamoyedIMEEditSession {
 
         unsafe {
             composition_range.SetText(ec, 0, &utf16_text)?;
-            let _ = set_display_attribute(
-                &self.context,
-                ec,
-                &composition_range,
-                &GUID_SAMOYED_DISPLAY_ATTR_INPUT,
-            );
         };
 
         log(&format!(
@@ -643,8 +803,6 @@ impl SamoyedIMEEditSession {
 
         unsafe {
             range.SetText(ec, 0, &utf16_text)?;
-            let _ =
-                set_display_attribute(&self.context, ec, &range, &GUID_SAMOYED_DISPLAY_ATTR_INPUT);
         };
 
         log(&format!(
