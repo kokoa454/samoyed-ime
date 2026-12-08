@@ -1,27 +1,6 @@
+use crate::connection_costs::ConnectionCostProvider;
 use crate::dictionary::{DictEntry, Dictionary};
 use std::collections::{HashMap, HashSet};
-
-/// 単語間の連接コストを提供する。
-///
-/// start_cost:
-/// 文頭から最初の単語へ接続するコスト。
-///
-/// transition_cost:
-/// 前の単語のright_idから、次の単語のleft_idへ接続するコスト。
-///
-/// end_cost:
-/// 最後の単語から文末へ接続するコスト。
-///
-/// Noneは、その接続が利用できないことを表す。
-/// 実際のMozcデータを使う場合、文頭・文末の扱いは
-/// データ形式を確認したうえで実装する。
-pub trait ConnectionCostProvider {
-    fn start_cost(&self, left_id: u16) -> Option<i32>;
-
-    fn transition_cost(&self, previous_right_id: u16, next_left_id: u16) -> Option<i32>;
-
-    fn end_cost(&self, right_id: u16) -> Option<i32>;
-}
 
 /// かな漢字変換の候補
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,21 +96,6 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
         Self {
             dictionary,
             connection_costs,
-        }
-    }
-
-    /// 読みをかな漢字変換する。
-    ///
-    /// 引数
-    /// * `reading`: 変換する文字列
-    ///
-    /// 戻り値
-    /// * `KanjiConversionResult`: 変換結果
-    /// * `KanjiConversionError::NoPath`: 変換結果が存在しない
-    pub fn convert(&self, reading: &str) -> Result<KanjiConversionResult, KanjiConversionError> {
-        match self.convert_contiguous(reading) {
-            Ok(result) => Ok(result),
-            Err(KanjiConversionError::NoPath) => self.convert_with_passthrough(reading),
         }
     }
 
@@ -1126,8 +1090,22 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dictionary::tests::dictionary_from_tsv as create_dictionary;
+
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
+        pub(crate) fn convert(
+            &self,
+            reading: &str,
+        ) -> Result<KanjiConversionResult, KanjiConversionError> {
+            match self.convert_contiguous(reading) {
+                Ok(result) => Ok(result),
+                Err(KanjiConversionError::NoPath) => self.convert_with_passthrough(reading),
+            }
+        }
+    }
 
     /// テスト用の接続コスト。
     /// 実際のMozcの接続コストではない。
@@ -1167,13 +1145,6 @@ mod tests {
 
             Some(*self.end_costs.get(&right_id).unwrap_or(&0))
         }
-    }
-
-    fn create_dictionary(text: &str) -> Dictionary {
-        let mut dictionary = Dictionary::new();
-        dictionary.load_tsv(text);
-        dictionary.finish();
-        dictionary
     }
 
     fn score_exact_path<C: ConnectionCostProvider>(

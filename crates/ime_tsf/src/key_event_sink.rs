@@ -64,7 +64,7 @@ impl KeyEventSink {
     /// 戻り値:
     /// * `Some(EditAction)`: IMEが処理するキーの場合
     /// * `None`: IMEが処理しないキーの場合
-    fn get_key_action(&self, vk: u16, lparam: LPARAM, source: &'static str) -> Option<EditAction> {
+    fn get_key_action(&self, vk: u16, lparam: LPARAM) -> Option<EditAction> {
         let modifiers = ModifierKeyState::current();
         let state = self.state.lock().unwrap();
 
@@ -289,7 +289,7 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
             return Ok(BOOL(0));
         };
 
-        let Some(action) = self.get_key_action(vk, lparam, "OnKeyDown") else {
+        let Some(action) = self.get_key_action(vk, lparam) else {
             return Ok(BOOL(0));
         };
 
@@ -389,7 +389,7 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
             }
         }
 
-        if self.get_key_action(vk, lparam, "OnTestKeyDown").is_some() {
+        if self.get_key_action(vk, lparam).is_some() {
             return Ok(BOOL(1));
         }
 
@@ -1475,7 +1475,7 @@ mod tests {
         let state = std::sync::Arc::new(std::sync::Mutex::new(shared_state));
         let sink = KeyEventSink::new(state.clone());
 
-        let action = sink.get_key_action(VK_SPACE.0, LPARAM(0), "test");
+        let action = sink.get_key_action(VK_SPACE.0, LPARAM(0));
         assert!(matches!(action, Some(EditAction::InputSpace(_))));
     }
 

@@ -1,8 +1,41 @@
-use crate::kanji_converter::ConnectionCostProvider;
-
 const MAGIC: &[u8; 8] = b"SMYCST01"; // Mozc由来データを格納する形式
 const HEADER_SIZE: usize = 12; // バイナリヘッダのサイズ
 const COST_SIZE: usize = 2; // 1コストあたりのバイト数
+
+/// 単語間の連接コストを提供
+pub trait ConnectionCostProvider {
+    /// 文頭から最初の単語へ接続するコスト。
+    /// 文頭・文末を表すIDは0。
+    ///
+    /// 引数:
+    /// * `left_id`: 左文脈ID
+    ///
+    /// 戻り値:
+    /// * `Some(i32)`: コスト
+    /// * `None`: IDが範囲外の場合
+    fn start_cost(&self, left_id: u16) -> Option<i32>;
+
+    /// 直前の単語から次の単語へ接続するコスト。
+    ///
+    /// 引数:
+    /// * `previous_right_id`: 直前の単語の右文脈ID
+    /// * `next_left_id`: 次の単語の左文脈ID
+    ///
+    /// 戻り値:
+    /// * `Some(i32)`: コスト
+    /// * `None`: IDが範囲外の場合
+    fn transition_cost(&self, previous_right_id: u16, next_left_id: u16) -> Option<i32>;
+
+    /// 最後の単語から文末へ接続するコスト。
+    ///
+    /// 引数:
+    /// * `right_id`: 右文脈ID
+    ///
+    /// 戻り値:
+    /// * `Some(i32)`: コスト
+    /// * `None`: IDが範囲外の場合
+    fn end_cost(&self, right_id: u16) -> Option<i32>;
+}
 
 /// 連接コストバイナリの読み込みエラー
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,11 +111,6 @@ impl<'a> ConnectionCosts<'a> {
         let data: &'static [u8] = include_bytes!(concat!(env!("OUT_DIR"), "/connection_costs.bin"));
 
         ConnectionCosts::from_bytes(data)
-    }
-
-    /// 行列の次元を返す。
-    pub fn dimension(&self) -> usize {
-        self.dimension
     }
 
     /// 右文脈IDと左文脈IDを指定してコストを取得する。
@@ -194,8 +222,6 @@ mod tests {
         let bytes = make_binary(2, &[0, 7, 11, 13]);
         let costs = ConnectionCosts::from_bytes(&bytes).unwrap();
 
-        assert_eq!(costs.dimension(), 2);
-
         assert_eq!(costs.start_cost(0), Some(0));
         assert_eq!(costs.start_cost(1), Some(7));
 
@@ -249,8 +275,6 @@ mod tests {
     #[test]
     fn embedded_matrix_can_be_loaded() {
         let costs = ConnectionCosts::embedded().unwrap();
-
-        assert!(costs.dimension() > 0);
 
         // BOS/EOS ID 0 が有効なIDとして参照できることを確認
         assert!(costs.start_cost(0).is_some());

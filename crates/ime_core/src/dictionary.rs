@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const BINARY_MAGIC: &[u8; 8] = b"SMYTRI01"; // バイト列「SMYTRI01」
@@ -30,50 +29,14 @@ struct TrieNode {
     entry_count: u32,  // 候補エントリの数
 }
 
-impl TrieNode {
-    /// ノードを生成する。
-    ///
-    /// 引数:
-    /// * `ch`: ノードが表す文字
-    ///
-    /// 戻り値:
-    /// * `Self`: 生成されたノード
-    fn new(ch: char) -> Self {
-        Self {
-            ch,
-            first_child: INVALID_INDEX,
-            next_sibling: INVALID_INDEX,
-            entry_start: 0,
-            entry_count: 0,
-        }
-    }
-}
-
 /// 読みから候補を検索する辞書
 #[derive(Debug)]
 pub struct Dictionary {
-    nodes: Vec<TrieNode>,                                     // Trieのノード
-    entries: Vec<DictEntry>,                                  // 候補エントリ
-    pending_entries: Option<HashMap<String, Vec<DictEntry>>>, // 変換中のエントリ
-}
-
-impl Default for Dictionary {
-    /// コンストラクタ。
-    fn default() -> Self {
-        Self::new()
-    }
+    nodes: Vec<TrieNode>,    // Trieのノード
+    entries: Vec<DictEntry>, // 候補エントリ
 }
 
 impl Dictionary {
-    /// コンストラクタ。
-    pub fn new() -> Self {
-        Self {
-            nodes: vec![TrieNode::new('\0')],
-            entries: Vec::new(),
-            pending_entries: Some(HashMap::new()),
-        }
-    }
-
     /// ビルド時に生成したMozc辞書を初回アクセス時に読み込む。
     ///
     /// 戻り値:
@@ -175,76 +138,7 @@ impl Dictionary {
             return Err("trailing bytes in dictionary");
         }
 
-        Ok(Self {
-            nodes,
-            entries,
-            pending_entries: None,
-        })
-    }
-
-    /// Mozc形式（読み\t左ID\t右ID\tコスト\t表記）のテキストを読み込む。
-    ///
-    /// 引数:
-    /// * `text`: Mozc形式のテキスト
-    pub fn load_tsv(&mut self, text: &str) {
-        // finish()後に追加読み込みする場合は、既存のTrieを一時辞書へ戻す。
-        if self.pending_entries.is_none() {
-            self.pending_entries = Some(self.collect_entries_by_reading());
-        }
-
-        let pending_entries = self.pending_entries.as_mut().unwrap();
-
-        for line in text.lines() {
-            let mut fields = line.trim_end_matches('\r').split('\t');
-
-            let (Some(reading), Some(left), Some(right), Some(cost), Some(surface)) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            ) else {
-                continue;
-            };
-
-            let (Ok(left_id), Ok(right_id), Ok(cost)) = (
-                left.parse::<u16>(),
-                right.parse::<u16>(),
-                cost.parse::<i32>(),
-            ) else {
-                continue;
-            };
-
-            pending_entries
-                .entry(reading.to_string())
-                .or_default()
-                .push(DictEntry {
-                    surface: surface.to_string(),
-                    left_id,
-                    right_id,
-                    cost,
-                });
-        }
-    }
-
-    /// 読み込み後に呼ぶ。
-    pub fn finish(&mut self) {
-        let Some(pending_entries) = self.pending_entries.take() else {
-            return;
-        };
-
-        self.nodes.clear();
-        self.nodes.push(TrieNode::new('\0'));
-        self.entries.clear();
-
-        // HashMapの列挙順に依存しないTrieを生成する。
-        let mut readings: Vec<_> = pending_entries.into_iter().collect();
-        readings.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-
-        for (reading, mut candidates) in readings {
-            candidates.sort_by_key(|entry| entry.cost);
-            self.insert_finalized(&reading, candidates);
-        }
+        Ok(Self { nodes, entries })
     }
 
     /// 読みの完全一致で候補を検索する（生起コスト昇順）。
@@ -255,13 +149,6 @@ impl Dictionary {
     /// 戻り値:
     /// * `&[DictEntry]`: 候補のリスト
     pub fn lookup(&self, reading: &str) -> &[DictEntry] {
-        // finish()前でも、構築中の候補を検索できるようにする。
-        if let Some(pending_entries) = &self.pending_entries {
-            if let Some(candidates) = pending_entries.get(reading) {
-                return candidates;
-            }
-        }
-
         let Some(node_index) = self.find_node(reading) else {
             return &[];
         };
@@ -281,23 +168,6 @@ impl Dictionary {
         input: &'input str,
     ) -> Vec<PrefixMatch<'input, 'dictionary>> {
         let mut matches = Vec::new();
-
-        // 構築中にも接頭辞検索ができるようにする。
-        if let Some(pending_entries) = &self.pending_entries {
-            for (byte_start, ch) in input.char_indices() {
-                let byte_end = byte_start + ch.len_utf8();
-                let reading = &input[..byte_end];
-
-                if let Some(candidates) = pending_entries.get(reading) {
-                    matches.push(PrefixMatch {
-                        reading,
-                        candidates,
-                    });
-                }
-            }
-
-            return matches;
-        }
 
         let mut node_index = 0;
 
@@ -364,65 +234,6 @@ impl Dictionary {
         Some(node_index)
     }
 
-    /// 子ノードを追加する。
-    ///
-    /// 引数:
-    /// * `parent_index`: 親ノードのインデックス
-    /// * `ch`: 子ノードが表す文字
-    ///
-    /// 戻り値:
-    /// * `u32`: 新しく追加した子ノードのインデックス
-    fn add_child(&mut self, parent_index: u32, ch: char) -> u32 {
-        let new_index =
-            u32::try_from(self.nodes.len()).expect("dictionary has too many Trie nodes");
-
-        let first_child = self.nodes[parent_index as usize].first_child;
-
-        self.nodes.push(TrieNode {
-            ch,
-            first_child: INVALID_INDEX,
-            next_sibling: first_child,
-            entry_start: 0,
-            entry_count: 0,
-        });
-
-        self.nodes[parent_index as usize].first_child = new_index;
-
-        new_index
-    }
-
-    /// 完成済みの候補群をTrieへ登録する。
-    ///
-    /// 引数:
-    /// * `reading`: 読み
-    /// * `candidates`: 候補のリスト
-    fn insert_finalized(&mut self, reading: &str, candidates: Vec<DictEntry>) {
-        let mut node_index = 0;
-
-        for ch in reading.chars() {
-            node_index = match self.find_child(node_index, ch) {
-                Some(index) => index,
-                None => self.add_child(node_index, ch),
-            };
-        }
-
-        debug_assert_eq!(
-            self.nodes[node_index as usize].entry_count, 0,
-            "duplicate reading should be checked before insertion"
-        );
-
-        let entry_start =
-            u32::try_from(self.entries.len()).expect("dictionary has too many entries");
-        let entry_count =
-            u32::try_from(candidates.len()).expect("too many candidates for one reading");
-
-        self.entries.extend(candidates);
-
-        let node = &mut self.nodes[node_index as usize];
-        node.entry_start = entry_start;
-        node.entry_count = entry_count;
-    }
-
     /// 指定ノードに格納されている候補を取得する。
     ///
     /// 引数:
@@ -437,59 +248,6 @@ impl Dictionary {
         let end = start + node.entry_count as usize;
 
         self.entries.get(start..end).unwrap_or(&[])
-    }
-
-    /// Trieの内容を、読みごとの候補マップへ複製する。
-    ///
-    /// 引数:
-    /// * `result`: 候補のマップ
-    ///
-    /// 戻り値:
-    /// * `HashMap<String, Vec<DictEntry>>`: 候補のマップ
-    fn collect_entries_by_reading(&self) -> HashMap<String, Vec<DictEntry>> {
-        let mut result = HashMap::new();
-        let mut path = String::new();
-
-        self.collect_node_entries(0, &mut path, &mut result);
-
-        result
-    }
-
-    /// ノード以下の登録済み候補を再帰的に収集する。
-    ///
-    /// 引数:
-    /// * `node_index`: ノードのインデックス
-    /// * `path`: 現在のパス
-    /// * `result`: 候補のマップ
-    ///
-    /// 戻り値:
-    /// * `HashMap<String, Vec<DictEntry>>`: 候補のマップ
-    fn collect_node_entries(
-        &self,
-        node_index: u32,
-        path: &mut String,
-        result: &mut HashMap<String, Vec<DictEntry>>,
-    ) {
-        let node = &self.nodes[node_index as usize];
-
-        if node.entry_count > 0 {
-            result.insert(path.clone(), self.candidates_at(node_index).to_vec());
-        }
-
-        let mut child_index = node.first_child;
-
-        while child_index != INVALID_INDEX {
-            let (ch, next_sibling) = {
-                let child = &self.nodes[child_index as usize];
-                (child.ch, child.next_sibling)
-            };
-
-            path.push(ch);
-            self.collect_node_entries(child_index, path, result);
-            path.pop();
-
-            child_index = next_sibling;
-        }
     }
 }
 
@@ -569,18 +327,118 @@ impl<'a> BinaryReader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+
+    impl super::TrieNode {
+        fn new(ch: char) -> Self {
+            Self {
+                ch,
+                first_child: INVALID_INDEX,
+                next_sibling: INVALID_INDEX,
+                entry_start: 0,
+                entry_count: 0,
+            }
+        }
+    }
+
+    impl super::Dictionary {
+        fn add_child(&mut self, parent_index: u32, ch: char) -> u32 {
+            let new_index =
+                u32::try_from(self.nodes.len()).expect("dictionary has too many Trie nodes");
+            let first_child = self.nodes[parent_index as usize].first_child;
+
+            self.nodes.push(super::TrieNode {
+                ch,
+                first_child: INVALID_INDEX,
+                next_sibling: first_child,
+                entry_start: 0,
+                entry_count: 0,
+            });
+            self.nodes[parent_index as usize].first_child = new_index;
+
+            new_index
+        }
+
+        fn insert_finalized(&mut self, reading: &str, candidates: Vec<DictEntry>) {
+            let mut node_index = 0;
+            for ch in reading.chars() {
+                node_index = match self.find_child(node_index, ch) {
+                    Some(index) => index,
+                    None => self.add_child(node_index, ch),
+                };
+            }
+
+            let entry_start =
+                u32::try_from(self.entries.len()).expect("dictionary has too many entries");
+            let entry_count =
+                u32::try_from(candidates.len()).expect("too many candidates for one reading");
+            self.entries.extend(candidates);
+
+            let node = &mut self.nodes[node_index as usize];
+            node.entry_start = entry_start;
+            node.entry_count = entry_count;
+        }
+    }
+
+    pub(crate) fn dictionary_from_tsv(text: &str) -> super::Dictionary {
+        let mut entries = HashMap::<String, Vec<DictEntry>>::new();
+
+        for line in text.lines() {
+            let mut fields = line.trim_end_matches('\r').split('\t');
+
+            let (Some(reading), Some(left), Some(right), Some(cost), Some(surface)) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                continue;
+            };
+
+            let (Ok(left_id), Ok(right_id), Ok(cost)) = (
+                left.parse::<u16>(),
+                right.parse::<u16>(),
+                cost.parse::<i32>(),
+            ) else {
+                continue;
+            };
+
+            entries
+                .entry(reading.to_string())
+                .or_default()
+                .push(DictEntry {
+                    surface: surface.to_string(),
+                    left_id,
+                    right_id,
+                    cost,
+                });
+        }
+
+        let mut dictionary = super::Dictionary {
+            nodes: vec![super::TrieNode::new('\0')],
+            entries: Vec::new(),
+        };
+        let mut readings: Vec<_> = entries.into_iter().collect();
+        readings.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        for (reading, mut candidates) in readings {
+            candidates.sort_by_key(|entry| entry.cost);
+            dictionary.insert_finalized(&reading, candidates);
+        }
+
+        dictionary
+    }
 
     #[test]
     fn lookup_returns_lowest_cost_first() {
-        let mut dictionary = Dictionary::new();
-
-        dictionary.load_tsv(
+        let dictionary = dictionary_from_tsv(
             "きょう\t1\t1\t3000\t京\n\
              きょう\t2\t2\t2000\t今日\n",
         );
-        dictionary.finish();
 
         assert_eq!(dictionary.lookup("きょう")[0].surface, "今日");
         assert!(dictionary.lookup("ないよみ").is_empty());
@@ -588,10 +446,7 @@ mod tests {
 
     #[test]
     fn loads_mozc_dictionary_entry() {
-        let mut dictionary = Dictionary::default();
-
-        dictionary.load_tsv(include_str!("dictionary/dictionary06.txt"));
-        dictionary.finish();
+        let dictionary = dictionary_from_tsv(include_str!("dictionary/dictionary06.txt"));
 
         assert!(
             dictionary
@@ -631,15 +486,12 @@ mod tests {
 
     #[test]
     fn common_prefix_search_returns_all_matching_readings() {
-        let mut dictionary = Dictionary::new();
-
-        dictionary.load_tsv(
+        let dictionary = dictionary_from_tsv(
             "きょ\t1\t1\t3000\tきょ\n\
              きょう\t1\t1\t3000\t京\n\
              きょう\t2\t2\t2000\t今日\n\
              きょうは\t1\t1\t3000\t今日は\n",
         );
-        dictionary.finish();
 
         let matches = dictionary.common_prefix_search("きょうはいい");
         let readings: Vec<&str> = matches.iter().map(|item| item.reading).collect();
@@ -651,13 +503,10 @@ mod tests {
 
     #[test]
     fn common_prefix_search_respects_utf8_boundaries() {
-        let mut dictionary = Dictionary::new();
-
-        dictionary.load_tsv(
+        let dictionary = dictionary_from_tsv(
             "に\t1\t1\t1000\t二\n\
              にほん\t1\t1\t1000\t日本\n",
         );
-        dictionary.finish();
 
         let matches = dictionary.common_prefix_search("にほんご");
 
@@ -667,19 +516,5 @@ mod tests {
         );
         assert_eq!(matches[0].candidates[0].surface, "二");
         assert_eq!(matches[1].candidates[0].surface, "日本");
-    }
-
-    #[test]
-    fn lookup_still_works_after_loading_more_tsv() {
-        let mut dictionary = Dictionary::new();
-
-        dictionary.load_tsv("にほん\t1\t1\t2000\t日本\n");
-        dictionary.finish();
-
-        dictionary.load_tsv("ご\t1\t1\t1000\t語\n");
-        dictionary.finish();
-
-        assert_eq!(dictionary.lookup("にほん")[0].surface, "日本");
-        assert_eq!(dictionary.lookup("ご")[0].surface, "語");
     }
 }
