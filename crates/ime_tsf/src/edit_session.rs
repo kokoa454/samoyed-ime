@@ -300,6 +300,17 @@ impl SamoyedIMEEditSession {
         update(&mut next_state);
 
         let current_text = current_state.get_display_text();
+
+        // N-best経路の診断情報に変化があった場合だけログ出力
+        let current_diagnostics = current_state.get_dictionary_path_diagnostics();
+        let next_diagnostics = next_state.get_dictionary_path_diagnostics();
+
+        if current_diagnostics != next_diagnostics {
+            if let Some(diagnostics) = next_diagnostics.as_deref() {
+                log(diagnostics);
+            }
+        }
+
         let current_cursor_pos = current_state.get_cursor_pos();
 
         let next_text = next_state.get_display_text();

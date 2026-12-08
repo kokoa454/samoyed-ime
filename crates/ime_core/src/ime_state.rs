@@ -887,6 +887,87 @@ impl ImeState {
             .map_or(0, |state| state.paths.len())
     }
 
+    /// 現在選択されているN-best経路の診断情報を取得する。
+    ///
+    /// 経路・文節・候補の情報をログ出力するための文字列を生成する。
+    ///
+    /// 戻り値:
+    /// * `Some(String)`: 辞書変換中の場合
+    /// * `None`: 辞書変換中ではない場合
+    pub fn get_dictionary_path_diagnostics(&self) -> Option<String> {
+        use std::fmt::Write as _;
+
+        let conversion = self.dictionary_conversion.as_ref()?;
+        let path = conversion.current_path()?;
+
+        let mut output = String::new();
+
+        // 経路全体の情報
+        let _ = writeln!(
+            &mut output,
+            "[NBest] path={}/{} reading={:?} total_cost={}",
+            conversion.selected_path_index + 1,
+            conversion.paths.len(),
+            path.reading,
+            path.total_cost,
+        );
+
+        let _ = writeln!(&mut output, "[NBest] surface={:?}", path.surface(),);
+
+        let _ = writeln!(
+            &mut output,
+            "[NBest] active_segment_index={} (0-based)",
+            self.dictionary_segment_index,
+        );
+
+        // 各文節の情報
+        for (segment_index, segment) in path.segments.iter().enumerate() {
+            let selected_surface = segment
+                .selected_candidate()
+                .map(|candidate| candidate.surface.as_str())
+                .unwrap_or("<none>");
+
+            let _ = writeln!(
+                &mut output,
+                "[NBest] segment={}/{} reading={:?} range={}..{} selected_index={} candidate_count={} selected_surface={:?}",
+                segment_index + 1,
+                path.segments.len(),
+                segment.reading,
+                segment.start,
+                segment.end,
+                segment.selected_index,
+                segment.candidates.len(),
+                selected_surface,
+            );
+
+            // 上位5候補と、選択中の候補を出力
+            // 選択中の候補が上位5件より下の場合も省略しない
+            for (candidate_index, candidate) in segment.candidates.iter().enumerate() {
+                if candidate_index >= 5 && candidate_index != segment.selected_index {
+                    continue;
+                }
+
+                let selected_marker = if candidate_index == segment.selected_index {
+                    " [SELECTED]"
+                } else {
+                    ""
+                };
+
+                let _ = writeln!(
+                    &mut output,
+                    "[NBest]   candidate_rank={} surface={:?} word_cost={} contextual_cost={}{}",
+                    candidate_index + 1,
+                    candidate.surface,
+                    candidate.word_cost,
+                    candidate.contextual_cost,
+                    selected_marker,
+                );
+            }
+        }
+
+        Some(output)
+    }
+
     /// 候補選択を前後に進める。
     /// Viterbi結果がある場合は現在の文節の候補を切り替え、全文節の選択候補を連結してCompositionを更新。
     ///
