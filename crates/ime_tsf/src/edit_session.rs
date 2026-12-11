@@ -41,6 +41,8 @@ pub enum EditAction {
     StartTemporaryAscii(char),        // 一時英字入力を開始
     MoveDictionarySegmentPrevious,    // 前の文節へ移動
     MoveDictionarySegmentNext,        // 次の文節へ移動
+    ShrinkDictionaryBunsetsu,         // 選択中の文節を縮める
+    ExpandDictionaryBunsetsu,         // 選択中の文節を伸ばす
     MoveDictionaryPathPrevious,       // 前のN-best経路へ切り替え
     MoveDictionaryPathNext,           // 次のN-best経路へ切り替え
 }
@@ -254,6 +256,20 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                 EditAction::MoveDictionarySegmentNext => {
                     self.update_state_and_text(ec, |ime_state| {
                         ime_state.move_to_next_dictionary_segment();
+                    })
+                }
+
+                // 選択中の文節を縮める
+                EditAction::ShrinkDictionaryBunsetsu => {
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.shrink_dictionary_bunsetsu();
+                    })
+                }
+
+                // 選択中の文節を伸ばす
+                EditAction::ExpandDictionaryBunsetsu => {
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.expand_dictionary_bunsetsu();
                     })
                 }
 

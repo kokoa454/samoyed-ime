@@ -94,11 +94,14 @@ impl KeyEventSink {
                 return Some(action);
             }
 
-            // Viterbi変換中は、左右矢印を文節移動に割り当てる
-            if let Some(action) =
-                route_dictionary_segment_navigation_key(vk, ime_state.has_dictionary_conversion())
-            {
-                return Some(action);
+            if ime_state.has_dictionary_conversion() {
+                if modifiers.shift {
+                    if let Some(action) = route_dictionary_bunsetsu_resize_key(vk) {
+                        return Some(action);
+                    }
+                } else if let Some(action) = route_dictionary_segment_navigation_key(vk, true) {
+                    return Some(action);
+                }
             }
         }
         // モード遷移キーをチェック
@@ -743,6 +746,22 @@ pub(crate) fn route_dictionary_segment_navigation_key(
     match vk {
         x if x == VK_LEFT.0 => Some(EditAction::MoveDictionarySegmentPrevious),
         x if x == VK_RIGHT.0 => Some(EditAction::MoveDictionarySegmentNext),
+        _ => None,
+    }
+}
+
+/// Shift+左右矢印を文節の伸縮アクションへ変換する。
+///
+/// 引数:
+/// * `vk`: Virtual Key code
+///
+/// 戻り値:
+/// * `Some(EditAction)`: 文節の伸縮アクション
+/// * `None`: 文節の伸縮アクションではない場合
+pub(crate) fn route_dictionary_bunsetsu_resize_key(vk: u16) -> Option<EditAction> {
+    match vk {
+        x if x == VK_LEFT.0 => Some(EditAction::ShrinkDictionaryBunsetsu),
+        x if x == VK_RIGHT.0 => Some(EditAction::ExpandDictionaryBunsetsu),
         _ => None,
     }
 }
@@ -1606,6 +1625,19 @@ mod tests {
         );
 
         assert_eq!(route_dictionary_segment_navigation_key(VK_UP.0, true), None,);
+    }
+
+    #[test]
+    fn test_shifted_horizontal_keys_resize_dictionary_bunsetsu() {
+        assert_eq!(
+            route_dictionary_bunsetsu_resize_key(VK_LEFT.0),
+            Some(EditAction::ShrinkDictionaryBunsetsu),
+        );
+        assert_eq!(
+            route_dictionary_bunsetsu_resize_key(VK_RIGHT.0),
+            Some(EditAction::ExpandDictionaryBunsetsu),
+        );
+        assert_eq!(route_dictionary_bunsetsu_resize_key(VK_UP.0), None);
     }
 
     #[test]

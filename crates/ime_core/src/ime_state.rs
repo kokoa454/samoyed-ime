@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use crate::composition::Composition;
 use crate::connection_costs::ConnectionCosts;
 use crate::dictionary::Dictionary;
-use crate::kanji_converter::{KanjiConversionResult, KanjiConverter};
+use crate::kanji_converter::{
+    BunsetsuRange, ConversionSegment, KanjiCandidate, KanjiConversionResult, KanjiConverter,
+};
 use crate::mode_converter::{
     full_width_alphanumeric_to_half_width_alphanumeric, full_width_katakana_to_hiragana,
     half_width_alphanumeric_to_full_width_alphanumeric, half_width_katakana_to_full_width_katakana,
@@ -48,8 +50,9 @@ struct RomajiFallbackUndo {
 /// 辞書変換の複数経路と選択状態の管理
 #[derive(Clone, PartialEq, Eq)]
 struct DictionaryConversionState {
-    paths: Vec<KanjiConversionResult>, // 複数の変換経路
-    selected_path_index: usize,        // 現在選択されている変換経路のインデックス
+    paths: Vec<KanjiConversionResult>,        // 複数の変換経路
+    bunsetsu_ranges: Vec<Vec<BunsetsuRange>>, // 経路ごとの文節境界
+    selected_path_index: usize,               // 現在選択されている変換経路のインデックス
 }
 
 impl DictionaryConversionState {
@@ -65,8 +68,14 @@ impl DictionaryConversionState {
             return None;
         }
 
+        let bunsetsu_ranges = paths
+            .iter()
+            .map(KanjiConversionResult::bunsetsu_ranges)
+            .collect();
+
         Some(Self {
             paths,
+            bunsetsu_ranges,
             selected_path_index: 0,
         })
     }
@@ -85,6 +94,12 @@ impl DictionaryConversionState {
     /// * `Option<&mut KanjiConversionResult>`: 選択されている変換経路。存在しない場合はNone
     fn current_path_mut(&mut self) -> Option<&mut KanjiConversionResult> {
         self.paths.get_mut(self.selected_path_index)
+    }
+
+    fn current_bunsetsu_ranges(&self) -> Option<&[BunsetsuRange]> {
+        self.bunsetsu_ranges
+            .get(self.selected_path_index)
+            .map(Vec::as_slice)
     }
 }
 
@@ -615,8 +630,8 @@ impl ImeState {
                 self.dictionary_segment_index = self
                     .dictionary_conversion
                     .as_ref()
-                    .and_then(|state| state.current_path())
-                    .and_then(|path| path.bunsetsu_ranges().first().map(|range| range.head))
+                    .and_then(DictionaryConversionState::current_bunsetsu_ranges)
+                    .and_then(|ranges| ranges.first().map(|range| range.head))
                     .unwrap_or(0);
 
                 // 現在の文節に対する候補リストを更新する
@@ -759,7 +774,7 @@ impl ImeState {
         let conversion = self.dictionary_conversion.as_ref()?;
         let path = conversion.current_path()?;
 
-        let bunsetsu_ranges = path.bunsetsu_ranges();
+        let bunsetsu_ranges = conversion.current_bunsetsu_ranges()?;
         let mut segments = Vec::with_capacity(bunsetsu_ranges.len());
         let mut start_utf16 = 0usize;
 
@@ -805,15 +820,13 @@ impl ImeState {
     /// * `true`: 移動成功
     /// * `false`: 変換中ではない、または次の文節が存在しない
     pub fn move_to_next_dictionary_segment(&mut self) -> bool {
-        let Some(conversion) = self
-            .dictionary_conversion
-            .as_ref()
-            .and_then(|state| state.current_path())
-        else {
+        let Some(conversion) = self.dictionary_conversion.as_ref() else {
             return false;
         };
 
-        let bunsetsu_ranges = conversion.bunsetsu_ranges();
+        let Some(bunsetsu_ranges) = conversion.current_bunsetsu_ranges() else {
+            return false;
+        };
         let Some(current_index) = bunsetsu_ranges.iter().position(|range| {
             range.start <= self.dictionary_segment_index
                 && self.dictionary_segment_index < range.end
@@ -836,14 +849,12 @@ impl ImeState {
     /// * `true`: 移動成功
     /// * `false`: 変換中ではない、または前の文節が存在しない
     pub fn move_to_previous_dictionary_segment(&mut self) -> bool {
-        let Some(conversion) = self
-            .dictionary_conversion
-            .as_ref()
-            .and_then(|state| state.current_path())
-        else {
+        let Some(conversion) = self.dictionary_conversion.as_ref() else {
             return false;
         };
-        let bunsetsu_ranges = conversion.bunsetsu_ranges();
+        let Some(bunsetsu_ranges) = conversion.current_bunsetsu_ranges() else {
+            return false;
+        };
         let Some(current_index) = bunsetsu_ranges.iter().position(|range| {
             range.start <= self.dictionary_segment_index
                 && self.dictionary_segment_index < range.end
@@ -860,6 +871,301 @@ impl ImeState {
         self.dictionary_segment_index = previous_range.head;
         self.update_dictionary_candidate_view();
 
+        true
+    }
+
+    /// 選択中の文節を読み1文字分だけ縮める。
+    ///
+    /// 戻り値:
+    /// * `true`: 縮め成功
+    /// * `false`: 縮め失敗
+    pub fn shrink_dictionary_bunsetsu(&mut self) -> bool {
+        let Some((range_index, reading_start, reading_end)) =
+            self.get_selected_bunsetsu_reading_range()
+        else {
+            return false;
+        };
+        if reading_end - reading_start <= 1 {
+            return false;
+        }
+
+        let split_at = reading_end - 1;
+        let Some(reading) = self.dictionary_reading.as_deref() else {
+            return false;
+        };
+        let (prefix_segments, prefix_ranges) =
+            Self::convert_reading_range(reading, reading_start, split_at);
+        let Some(prefix_range) = Self::merge_bunsetsu_ranges(&prefix_ranges) else {
+            return false;
+        };
+        let (suffix_segments, suffix_ranges) =
+            Self::convert_reading_range(reading, split_at, reading_end);
+        let prefix_count = prefix_segments.len();
+        let mut segments = prefix_segments;
+        segments.extend(suffix_segments);
+        let mut ranges = vec![prefix_range];
+        ranges.extend(suffix_ranges.into_iter().map(|mut bunsetsu| {
+            bunsetsu.start += prefix_count;
+            bunsetsu.end += prefix_count;
+            bunsetsu.head += prefix_count;
+            bunsetsu
+        }));
+
+        self.replace_bunsetsu_ranges(range_index, 1, segments, ranges)
+    }
+
+    /// 選択中の文節を読み1文字分だけ右へ伸ばす。
+    ///
+    /// 戻り値:
+    /// * `true`: 伸ばし成功
+    /// * `false`: 伸ばし失敗
+    pub fn expand_dictionary_bunsetsu(&mut self) -> bool {
+        let Some((range_index, reading_start, reading_end)) =
+            self.get_selected_bunsetsu_reading_range()
+        else {
+            return false;
+        };
+        let Some(next_reading_end) = self.get_next_bunsetsu_reading_end(range_index) else {
+            return false;
+        };
+        if reading_end >= next_reading_end {
+            return false;
+        }
+
+        let new_boundary = reading_end + 1;
+        let Some(reading) = self.dictionary_reading.as_deref() else {
+            return false;
+        };
+        let (prefix_segments, prefix_ranges) =
+            Self::convert_reading_range(reading, reading_start, new_boundary);
+        let Some(prefix_range) = Self::merge_bunsetsu_ranges(&prefix_ranges) else {
+            return false;
+        };
+        let (suffix_segments, suffix_ranges) =
+            Self::convert_reading_range(reading, new_boundary, next_reading_end);
+        let prefix_count = prefix_segments.len();
+        let mut segments = prefix_segments;
+        segments.extend(suffix_segments);
+        let mut ranges = vec![prefix_range];
+        ranges.extend(suffix_ranges.into_iter().map(|mut bunsetsu| {
+            bunsetsu.start += prefix_count;
+            bunsetsu.end += prefix_count;
+            bunsetsu.head += prefix_count;
+            bunsetsu
+        }));
+
+        self.replace_bunsetsu_ranges(range_index, 2, segments, ranges)
+    }
+
+    /// 再変換した文節範囲を、指定範囲全体を表す1範囲にまとめる。
+    /// 
+    /// 引数:
+    /// * `ranges`: まとめる文節範囲のリスト
+    ///
+    /// 戻り値:
+    /// * Some(まとめた文節範囲): まとめた結果
+    /// * None: まとめられなかった場合
+    fn merge_bunsetsu_ranges(ranges: &[BunsetsuRange]) -> Option<BunsetsuRange> {
+        let first = *ranges.first()?;
+        let last = *ranges.last()?;
+
+        Some(BunsetsuRange {
+            start: first.start,
+            end: last.end,
+            head: first.head,
+        })
+    }
+
+    /// 選択中の文節の読み範囲を取得する。
+    ///
+    /// 戻り値:
+    /// * Some((文節インデックス, 読み開始位置, 読み終了位置))
+    /// * None: 辞書変換中ではない、または選択中の文節が存在しない場合
+    fn get_selected_bunsetsu_reading_range(&self) -> Option<(usize, usize, usize)> {
+        let conversion = self.dictionary_conversion.as_ref()?;
+        let ranges = conversion.current_bunsetsu_ranges()?;
+        let range_index = ranges.iter().position(|range| {
+            range.start <= self.dictionary_segment_index
+                && self.dictionary_segment_index < range.end
+        })?;
+        let range = ranges[range_index];
+        let path = conversion.current_path()?;
+        let reading_start = path.segments.get(range.start)?.start;
+        let reading_end = path.segments.get(range.end.checked_sub(1)?)?.end;
+
+        Some((range_index, reading_start, reading_end))
+    }
+
+    /// 選択中の文節の次の文節の読み終了位置を取得する。
+    ///
+    /// 引数:
+    /// * `range_index`: 選択中の文節のインデックス
+    ///
+    /// 戻り値:
+    /// * Some(読み終了位置): 次の文節が存在する場合
+    /// * None: 次の文節が存在しない場合
+    fn get_next_bunsetsu_reading_end(&self, range_index: usize) -> Option<usize> {
+        let conversion = self.dictionary_conversion.as_ref()?;
+        let ranges = conversion.current_bunsetsu_ranges()?;
+        let next_range_index = range_index.checked_add(1)?;
+        let range = *ranges.get(next_range_index)?;
+        let path = conversion.current_path()?;
+        let reading_end = path.segments.get(range.end.checked_sub(1)?)?.end;
+
+        Some(reading_end)
+    }
+
+    /// 指定された読み範囲を変換する。
+    ///
+    /// 引数:
+    /// * `reading`: 変換対象の読み
+    /// * `start`: 変換開始位置
+    /// * `end`: 変換終了位置
+    ///
+    /// 戻り値:
+    /// * (変換結果のセグメント, 文節範囲)
+    fn convert_reading_range(
+        reading: &str,
+        start: usize,
+        end: usize,
+    ) -> (Vec<ConversionSegment>, Vec<BunsetsuRange>) {
+        let reading_chars: Vec<char> = reading.chars().collect();
+        let chunk: String = reading_chars[start..end].iter().collect();
+        if chunk.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let connection_costs =
+            ConnectionCosts::embedded().expect("embedded connection costs should be valid");
+        let converter = KanjiConverter::new(Dictionary::embedded(), &connection_costs);
+        let path = match converter.convert_nbest(&chunk, 1) {
+            Ok(mut paths) if !paths.is_empty() => paths.remove(0),
+            Ok(_) | Err(crate::kanji_converter::KanjiConversionError::NoPath) => {
+                Self::literal_conversion_result(&chunk)
+            }
+        };
+
+        let ranges = path.bunsetsu_ranges();
+        let mut segments = path.segments;
+        for segment in &mut segments {
+            segment.start += start;
+            segment.end += start;
+        }
+        (segments, ranges)
+    }
+
+    /// リテラルな変換結果を生成する。
+    ///
+    /// 引数:
+    /// * `reading`: 変換対象の読み
+    ///
+    /// 戻り値:
+    /// * `KanjiConversionResult`: リテラルな変換結果
+    fn literal_conversion_result(reading: &str) -> KanjiConversionResult {
+        let char_count = reading.chars().count();
+        KanjiConversionResult {
+            reading: reading.to_string(),
+            segments: vec![ConversionSegment {
+                reading: reading.to_string(),
+                start: 0,
+                end: char_count,
+                candidates: vec![KanjiCandidate {
+                    surface: reading.to_string(),
+                    left_id: 0,
+                    right_id: 0,
+                    word_cost: 0,
+                    contextual_cost: 0,
+                    part_of_speech: crate::part_of_speech::PartOfSpeech::Other,
+                }],
+                selected_index: 0,
+            }],
+            total_cost: 0,
+        }
+    }
+
+    /// 指定された文節範囲を置き換える。
+    ///
+    /// 引数:
+    /// * `first_range_index`: 置き換え対象の最初の文節のインデックス
+    /// * `replaced_range_count`: 置き換えられる文節の数
+    /// * `replacement_segments`: 置き換えられるセグメント
+    /// * `replacement_ranges`: 置き換えられる文節範囲
+    ///
+    /// 戻り値:
+    /// * `true`: 置き換え成功
+    /// * `false`: 置き換え失敗
+    fn replace_bunsetsu_ranges(
+        &mut self,
+        first_range_index: usize,
+        replaced_range_count: usize,
+        replacement_segments: Vec<ConversionSegment>,
+        replacement_ranges: Vec<BunsetsuRange>,
+    ) -> bool {
+        let Some(conversion) = self.dictionary_conversion.as_mut() else {
+            return false;
+        };
+        let selected_path_index = conversion.selected_path_index;
+        let Some(old_ranges) = conversion.bunsetsu_ranges.get(selected_path_index) else {
+            return false;
+        };
+        let Some(first_range) = old_ranges.get(first_range_index).copied() else {
+            return false;
+        };
+        let Some(last_range) = old_ranges
+            .get(first_range_index + replaced_range_count - 1)
+            .copied()
+        else {
+            return false;
+        };
+        let segment_start = first_range.start;
+        let segment_end = last_range.end;
+        let selected_head = replacement_ranges
+            .first()
+            .map_or(segment_start, |range| segment_start + range.head);
+        let old_segment_count = segment_end - segment_start;
+        let segment_delta = replacement_segments.len() as isize - old_segment_count as isize;
+
+        let mut updated_ranges = old_ranges[..first_range_index].to_vec();
+        updated_ranges.extend(replacement_ranges.into_iter().map(|mut range| {
+            range.start += segment_start;
+            range.end += segment_start;
+            range.head += segment_start;
+            range
+        }));
+        for mut range in old_ranges[first_range_index + replaced_range_count..]
+            .iter()
+            .copied()
+        {
+            if segment_delta >= 0 {
+                let offset = segment_delta as usize;
+                range.start += offset;
+                range.end += offset;
+                range.head += offset;
+            } else {
+                let offset = segment_delta.unsigned_abs();
+                range.start -= offset;
+                range.end -= offset;
+                range.head -= offset;
+            }
+            updated_ranges.push(range);
+        }
+
+        let Some(path) = conversion.paths.get_mut(selected_path_index) else {
+            return false;
+        };
+        path.segments
+            .splice(segment_start..segment_end, replacement_segments);
+        conversion.bunsetsu_ranges[selected_path_index] = updated_ranges;
+
+        self.dictionary_segment_index = selected_head;
+        let Some(surface) = conversion
+            .current_path()
+            .map(KanjiConversionResult::surface)
+        else {
+            return false;
+        };
+        self.replace_composition(&surface);
+        self.update_dictionary_candidate_view();
         true
     }
 
@@ -894,8 +1200,8 @@ impl ImeState {
         self.dictionary_segment_index = self
             .dictionary_conversion
             .as_ref()
-            .and_then(|state| state.current_path())
-            .and_then(|path| path.bunsetsu_ranges().first().map(|range| range.head))
+            .and_then(DictionaryConversionState::current_bunsetsu_ranges)
+            .and_then(|ranges| ranges.first().map(|range| range.head))
             .unwrap_or(0);
 
         let Some(surface) = self
@@ -1239,12 +1545,10 @@ impl ImeState {
 
     /// 現在の文節の候補を既存の候補一覧へ反映する。
     fn update_dictionary_candidate_view(&mut self) {
-        let Some((candidates, selected_index)) = self
-            .dictionary_conversion
-            .as_ref()
-            .and_then(|state| state.current_path())
-            .and_then(|result| {
-                let bunsetsu = result.bunsetsu_ranges().into_iter().find(|range| {
+        let Some((candidates, selected_index)) =
+            self.dictionary_conversion.as_ref().and_then(|state| {
+                let result = state.current_path()?;
+                let bunsetsu = state.current_bunsetsu_ranges()?.iter().find(|range| {
                     range.start <= self.dictionary_segment_index
                         && self.dictionary_segment_index < range.end
                 })?;
@@ -3056,6 +3360,175 @@ mod tests {
 
         assert_eq!(grouped_readings, vec!["わたしは", "がくせいです"]);
         assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn bunsetsu_shrink_and_expand_preserve_reading_and_candidate_state() {
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.shrink_dictionary_bunsetsu());
+        assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 3);
+        assert_eq!(state.dictionary_segment_index, 0);
+        assert_eq!(state.get_display_text(), "私は学生です");
+
+        assert!(state.expand_dictionary_bunsetsu());
+        assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 2);
+
+        assert!(state.move_to_next_dictionary_segment());
+        assert!(state.shrink_dictionary_bunsetsu());
+        assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 3);
+        assert_eq!(state.get_display_text(), "私は学生です");
+        assert!(
+            state
+                .get_dictionary_candidates()
+                .iter()
+                .any(|candidate| candidate == "学生で")
+        );
+
+        assert_eq!(state.select_next_dictionary_candidate(), "学制");
+        assert_eq!(state.get_display_text(), "私は学制です");
+        assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 3);
+
+        assert!(state.move_to_next_dictionary_segment());
+        assert!(
+            state
+                .get_dictionary_candidates()
+                .iter()
+                .any(|candidate| candidate == "す")
+        );
+    }
+
+    #[test]
+    fn bunsetsu_shrink_removes_one_reading_character() {
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.shrink_dictionary_bunsetsu());
+        let conversion = state.dictionary_conversion.as_ref().unwrap();
+        let path = conversion.current_path().unwrap();
+        let ranges = conversion.current_bunsetsu_ranges().unwrap();
+        let readings: Vec<String> = ranges
+            .iter()
+            .map(|range| {
+                path.segments[range.start..range.end]
+                    .iter()
+                    .map(|segment| segment.reading.as_str())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(readings, vec!["わたし", "は", "がくせいです"]);
+    }
+
+    #[test]
+    fn bunsetsu_resize_stops_at_single_item_and_final_boundary() {
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.move_to_next_dictionary_segment());
+        assert!(state.shrink_dictionary_bunsetsu());
+        assert!(state.move_to_next_dictionary_segment());
+        assert!(!state.shrink_dictionary_bunsetsu());
+        assert!(!state.expand_dictionary_bunsetsu());
+    }
+
+    #[test]
+    fn repeated_right_resize_after_shrinking_first_clause() {
+        fn readings(state: &ImeState) -> Vec<String> {
+            let conversion = state.dictionary_conversion.as_ref().unwrap();
+            let path = conversion.current_path().unwrap();
+
+            conversion
+                .current_bunsetsu_ranges()
+                .unwrap()
+                .iter()
+                .map(|range| {
+                    path.segments[range.start..range.end]
+                        .iter()
+                        .map(|segment| segment.reading.as_str())
+                        .collect()
+                })
+                .collect()
+        }
+
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.shrink_dictionary_bunsetsu());
+        assert_eq!(readings(&state), vec!["わたし", "は", "がくせいです"]);
+
+        for expected_prefix in [
+            "わたしは",
+            "わたしはが",
+            "わたしはがく",
+            "わたしはがくせ",
+            "わたしはがくせい",
+        ] {
+            assert!(state.expand_dictionary_bunsetsu());
+            let current_readings = readings(&state);
+            assert_eq!(current_readings[0], expected_prefix);
+            assert_eq!(current_readings.concat(), "わたしはがくせいです");
+        }
+    }
+
+    #[test]
+    fn bunsetsu_expand_takes_only_one_reading_character_from_next_clause() {
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.expand_dictionary_bunsetsu());
+        let readings: Vec<String> = {
+            let conversion = state.dictionary_conversion.as_ref().unwrap();
+            let path = conversion.current_path().unwrap();
+            let ranges = conversion.current_bunsetsu_ranges().unwrap();
+
+            ranges
+                .iter()
+                .map(|range| {
+                    path.segments[range.start..range.end]
+                        .iter()
+                        .map(|segment| segment.reading.as_str())
+                        .collect()
+                })
+                .collect()
+        };
+
+        assert_eq!(readings, vec!["わたしはが", "くせいです"]);
+        assert_eq!(
+            state
+                .get_dictionary_display_segments()
+                .unwrap()
+                .iter()
+                .map(|(_, _, selected)| *selected)
+                .collect::<Vec<_>>(),
+            vec![true, false]
+        );
+        assert!(state.move_to_next_dictionary_segment());
+        assert_eq!(
+            state
+                .get_dictionary_display_segments()
+                .unwrap()
+                .iter()
+                .map(|(_, _, selected)| *selected)
+                .collect::<Vec<_>>(),
+            vec![false, true]
+        );
     }
 
     #[test]
