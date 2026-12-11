@@ -102,7 +102,7 @@ pub struct ImeState {
     temporary_ascii_input: bool,        // 一時英字入力中かどうか
     preserve_composition_text: bool,    // 入力済み文字列を再変換せず表示するか
     dictionary_conversion: Option<DictionaryConversionState>, // Viterbiによる変換結果の管理
-    dictionary_segment_index: usize,    // 現在操作している文節のインデックス
+    dictionary_segment_index: usize,    // 現在操作している文節の代表形態素インデックス
 }
 
 impl ImeState {
@@ -612,7 +612,12 @@ impl ImeState {
                 // 読みとViterbiの結果を保持する
                 self.dictionary_reading = Some(reading);
                 self.dictionary_conversion = Some(conversion_state);
-                self.dictionary_segment_index = 0;
+                self.dictionary_segment_index = self
+                    .dictionary_conversion
+                    .as_ref()
+                    .and_then(|state| state.current_path())
+                    .and_then(|path| path.bunsetsu_ranges().first().map(|range| range.head))
+                    .unwrap_or(0);
 
                 // 現在の文節に対する候補リストを更新する
                 self.update_dictionary_candidate_view();
@@ -754,18 +759,22 @@ impl ImeState {
         let conversion = self.dictionary_conversion.as_ref()?;
         let path = conversion.current_path()?;
 
-        let mut segments = Vec::with_capacity(path.segments.len());
+        let bunsetsu_ranges = path.bunsetsu_ranges();
+        let mut segments = Vec::with_capacity(bunsetsu_ranges.len());
         let mut start_utf16 = 0usize;
 
-        for (index, segment) in path.segments.iter().enumerate() {
-            let candidate = segment.selected_candidate()?;
-
-            let end_utf16 = start_utf16.checked_add(candidate.surface.encode_utf16().count())?;
+        for bunsetsu in bunsetsu_ranges {
+            let mut end_utf16 = start_utf16;
+            for segment in &path.segments[bunsetsu.start..bunsetsu.end] {
+                let candidate = segment.selected_candidate()?;
+                end_utf16 = end_utf16.checked_add(candidate.surface.encode_utf16().count())?;
+            }
 
             segments.push((
                 start_utf16,
                 end_utf16,
-                index == self.dictionary_segment_index,
+                bunsetsu.start <= self.dictionary_segment_index
+                    && self.dictionary_segment_index < bunsetsu.end,
             ));
 
             start_utf16 = end_utf16;
@@ -804,13 +813,18 @@ impl ImeState {
             return false;
         };
 
-        let next_index = self.dictionary_segment_index.saturating_add(1);
-
-        if next_index >= conversion.segments.len() {
+        let bunsetsu_ranges = conversion.bunsetsu_ranges();
+        let Some(current_index) = bunsetsu_ranges.iter().position(|range| {
+            range.start <= self.dictionary_segment_index
+                && self.dictionary_segment_index < range.end
+        }) else {
             return false;
-        }
+        };
+        let Some(next_range) = bunsetsu_ranges.get(current_index + 1) else {
+            return false;
+        };
 
-        self.dictionary_segment_index = next_index;
+        self.dictionary_segment_index = next_range.head;
         self.update_dictionary_candidate_view();
 
         true
@@ -822,11 +836,28 @@ impl ImeState {
     /// * `true`: 移動成功
     /// * `false`: 変換中ではない、または前の文節が存在しない
     pub fn move_to_previous_dictionary_segment(&mut self) -> bool {
-        if self.dictionary_conversion.is_none() || self.dictionary_segment_index == 0 {
+        let Some(conversion) = self
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|state| state.current_path())
+        else {
             return false;
-        }
+        };
+        let bunsetsu_ranges = conversion.bunsetsu_ranges();
+        let Some(current_index) = bunsetsu_ranges.iter().position(|range| {
+            range.start <= self.dictionary_segment_index
+                && self.dictionary_segment_index < range.end
+        }) else {
+            return false;
+        };
+        let Some(previous_range) = current_index
+            .checked_sub(1)
+            .and_then(|index| bunsetsu_ranges.get(index))
+        else {
+            return false;
+        };
 
-        self.dictionary_segment_index -= 1;
+        self.dictionary_segment_index = previous_range.head;
         self.update_dictionary_candidate_view();
 
         true
@@ -860,7 +891,12 @@ impl ImeState {
         };
 
         // 別経路では文節構造が異なる可能性があるため先頭に戻す
-        self.dictionary_segment_index = 0;
+        self.dictionary_segment_index = self
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|state| state.current_path())
+            .and_then(|path| path.bunsetsu_ranges().first().map(|range| range.head))
+            .unwrap_or(0);
 
         let Some(surface) = self
             .dictionary_conversion
@@ -1207,16 +1243,29 @@ impl ImeState {
             .dictionary_conversion
             .as_ref()
             .and_then(|state| state.current_path())
-            .and_then(|result| result.segments.get(self.dictionary_segment_index))
-            .map(|segment| {
-                (
-                    segment
-                        .candidates
-                        .iter()
-                        .map(|candidate| candidate.surface.clone())
-                        .collect::<Vec<_>>(),
-                    segment.selected_index,
-                )
+            .and_then(|result| {
+                let bunsetsu = result.bunsetsu_ranges().into_iter().find(|range| {
+                    range.start <= self.dictionary_segment_index
+                        && self.dictionary_segment_index < range.end
+                })?;
+                let head = result.segments.get(bunsetsu.head)?;
+
+                let prefix: String = result.segments[bunsetsu.start..bunsetsu.head]
+                    .iter()
+                    .map(|segment| segment.selected_candidate().map(|c| c.surface.as_str()))
+                    .collect::<Option<String>>()?;
+                let suffix: String = result.segments[bunsetsu.head + 1..bunsetsu.end]
+                    .iter()
+                    .map(|segment| segment.selected_candidate().map(|c| c.surface.as_str()))
+                    .collect::<Option<String>>()?;
+
+                let candidates = head
+                    .candidates
+                    .iter()
+                    .map(|candidate| format!("{prefix}{}{suffix}", candidate.surface))
+                    .collect();
+
+                Some((candidates, head.selected_index))
             })
         else {
             return;
@@ -2786,12 +2835,27 @@ mod tests {
         context_id: u16,
         cost: i32,
     ) -> crate::kanji_converter::KanjiCandidate {
+        make_test_candidate_with_pos(
+            surface,
+            context_id,
+            cost,
+            crate::part_of_speech::PartOfSpeech::Other,
+        )
+    }
+
+    fn make_test_candidate_with_pos(
+        surface: &str,
+        context_id: u16,
+        cost: i32,
+        part_of_speech: crate::part_of_speech::PartOfSpeech,
+    ) -> crate::kanji_converter::KanjiCandidate {
         crate::kanji_converter::KanjiCandidate {
             surface: surface.to_string(),
             left_id: context_id,
             right_id: context_id,
             word_cost: cost,
             contextual_cost: i64::from(cost),
+            part_of_speech,
         }
     }
 
@@ -2878,6 +2942,120 @@ mod tests {
 
         // 文節の選択対象を移動しても、変換結果全体は変わらない。
         assert_eq!(state.get_display_text(), "私は");
+    }
+
+    #[test]
+    fn dictionary_navigation_and_highlighting_use_bunsetsu_groups() {
+        let mut state = ImeState::new();
+        let segments = vec![
+            crate::kanji_converter::ConversionSegment {
+                reading: "わたし".to_string(),
+                start: 0,
+                end: 3,
+                candidates: vec![make_test_candidate("私", 1, 0)],
+                selected_index: 0,
+            },
+            crate::kanji_converter::ConversionSegment {
+                reading: "は".to_string(),
+                start: 3,
+                end: 4,
+                candidates: vec![make_test_candidate_with_pos(
+                    "は",
+                    2,
+                    0,
+                    crate::part_of_speech::PartOfSpeech::Particle,
+                )],
+                selected_index: 0,
+            },
+            crate::kanji_converter::ConversionSegment {
+                reading: "がくせい".to_string(),
+                start: 4,
+                end: 8,
+                candidates: vec![
+                    make_test_candidate("学生", 3, 0),
+                    make_test_candidate("学制", 3, 10),
+                ],
+                selected_index: 0,
+            },
+            crate::kanji_converter::ConversionSegment {
+                reading: "です".to_string(),
+                start: 8,
+                end: 10,
+                candidates: vec![make_test_candidate_with_pos(
+                    "です",
+                    4,
+                    0,
+                    crate::part_of_speech::PartOfSpeech::Auxiliary,
+                )],
+                selected_index: 0,
+            },
+        ];
+
+        state.dictionary_reading = Some("わたしはがくせいです".to_string());
+        state.dictionary_conversion =
+            DictionaryConversionState::from_paths(vec![KanjiConversionResult {
+                reading: "わたしはがくせいです".to_string(),
+                segments,
+                total_cost: 0,
+            }]);
+        state.dictionary_segment_index = 0;
+        state.update_dictionary_candidate_view();
+        let surface = state
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|conversion| conversion.current_path())
+            .unwrap()
+            .surface();
+        state.replace_composition(&surface);
+
+        assert_eq!(state.get_display_text(), "私は学生です");
+        assert_eq!(
+            state.get_dictionary_display_segments(),
+            Some(vec![(0, 2, true), (2, 6, false)])
+        );
+
+        assert!(state.move_to_next_dictionary_segment());
+        assert_eq!(state.dictionary_segment_index, 2);
+        assert_eq!(
+            state.get_dictionary_candidates(),
+            &["学生です".to_string(), "学制です".to_string()]
+        );
+        assert_eq!(
+            state.get_dictionary_display_segments(),
+            Some(vec![(0, 2, false), (2, 6, true)])
+        );
+
+        assert_eq!(state.select_next_dictionary_candidate(), "学制");
+        assert_eq!(state.get_display_text(), "私は学制です");
+    }
+
+    #[test]
+    fn sentence_conversion_groups_particle_and_auxiliary_as_bunsetsu() {
+        let mut state = ImeState::new();
+        for ch in "watashihagakuseidesu".chars() {
+            state.input_char(ch);
+        }
+
+        state.input_space(false);
+
+        let path = state
+            .dictionary_conversion
+            .as_ref()
+            .and_then(|conversion| conversion.current_path())
+            .expect("sentence conversion should produce a Viterbi path");
+        let grouped_readings: Vec<String> = path
+            .bunsetsu_ranges()
+            .iter()
+            .map(|range| {
+                path.segments[range.start..range.end]
+                    .iter()
+                    .map(|segment| segment.reading.as_str())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(grouped_readings, vec!["わたしは", "がくせいです"]);
+        assert_eq!(state.get_dictionary_display_segments().unwrap().len(), 2);
     }
 
     #[test]

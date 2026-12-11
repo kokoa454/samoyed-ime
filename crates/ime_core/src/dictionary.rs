@@ -1,15 +1,35 @@
 use std::sync::OnceLock;
 
-const BINARY_MAGIC: &[u8; 8] = b"SMYTRI01"; // バイト列「SMYTRI01」
+use crate::part_of_speech::PartOfSpeech;
+
+const BINARY_MAGIC: &[u8; 8] = b"SMYTRI02"; // バイト列「SMYTRI02」
 const INVALID_INDEX: u32 = u32::MAX; // 無効なインデックス
+
+impl TryFrom<u8> for PartOfSpeech {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Other),                     // 「その他」
+            1 => Ok(Self::Particle),                  // 「助詞」
+            2 => Ok(Self::Auxiliary),                 // 「助動詞」
+            3 => Ok(Self::Prefix),                    // 「接頭詞」
+            4 => Ok(Self::Suffix),                    // 「接尾詞」
+            5 => Ok(Self::NonIndependent),            // 「非自立」
+            6 => Ok(Self::Symbol),                    // 「記号」
+            _ => Err("invalid part-of-speech value"), // 無効な値
+        }
+    }
+}
 
 /// 辞書のエントリ
 #[derive(Debug, Clone)]
 pub struct DictEntry {
-    pub surface: String, // 表記
-    pub left_id: u16,    // 左文脈ID
-    pub right_id: u16,   // 右文脈ID
-    pub cost: i32,       // 生起コスト
+    pub surface: String,                     // 表記
+    pub left_id: u16,                        // 左文脈ID
+    pub right_id: u16,                       // 右文脈ID
+    pub cost: i32,                           // 生起コスト
+    pub(crate) part_of_speech: PartOfSpeech, // 品詞
 }
 
 /// 接頭辞検索の結果
@@ -117,9 +137,9 @@ impl Dictionary {
             return Err("invalid Trie root");
         }
 
-        // 各エントリには最低12バイト必要
-        // left_id(2) + right_id(2) + cost(4) + 文字列長(4)
-        if entry_count > bytes.len().saturating_sub(reader.position) / 12 {
+        // 各エントリには最低13バイト必要
+        // left_id(2) + right_id(2) + cost(4) + 品詞(1) + 文字列長(4)
+        if entry_count > bytes.len().saturating_sub(reader.position) / 13 {
             return Err("truncated dictionary");
         }
 
@@ -130,6 +150,7 @@ impl Dictionary {
                 left_id: reader.read_u16()?,
                 right_id: reader.read_u16()?,
                 cost: reader.read_i32()?,
+                part_of_speech: reader.read_u8()?.try_into()?,
                 surface: reader.read_string()?,
             });
         }
@@ -294,6 +315,14 @@ impl<'a> BinaryReader<'a> {
         Ok(u16::from_le_bytes(self.read_exact(2)?.try_into().unwrap()))
     }
 
+    /// u8を読み込む。
+    ///
+    /// 戻り値:
+    /// * `Result<u8, &'static str>`: 読み込んだu8
+    fn read_u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.read_exact(1)?[0])
+    }
+
     /// u32を読み込む。
     ///
     /// 戻り値:
@@ -415,6 +444,7 @@ pub(crate) mod tests {
                     left_id,
                     right_id,
                     cost,
+                    part_of_speech: PartOfSpeech::Other,
                 });
         }
 
@@ -453,6 +483,24 @@ pub(crate) mod tests {
                 .lookup("にほんご")
                 .iter()
                 .any(|entry| entry.surface == "日本語")
+        );
+    }
+
+    #[test]
+    fn embedded_dictionary_keeps_part_of_speech_for_bunsetsu_grouping() {
+        let dictionary = Dictionary::embedded();
+
+        assert!(
+            dictionary
+                .lookup("は")
+                .iter()
+                .any(|entry| entry.part_of_speech == PartOfSpeech::Particle)
+        );
+        assert!(
+            dictionary
+                .lookup("です")
+                .iter()
+                .any(|entry| entry.part_of_speech == PartOfSpeech::Auxiliary)
         );
     }
 

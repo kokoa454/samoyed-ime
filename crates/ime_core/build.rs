@@ -4,6 +4,11 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 
+#[path = "src/part_of_speech.rs"]
+mod part_of_speech;
+
+use part_of_speech::PartOfSpeech;
+
 /// 辞書ファイルのリスト
 const DICTIONARY_FILES: [&str; 11] = [
     "dictionary00.txt",
@@ -28,6 +33,7 @@ struct Entry {
     left_id: u16,    // 左文脈ID
     right_id: u16,   // 右文脈ID
     cost: i32,       // コスト
+    part_of_speech: PartOfSpeech,
 }
 
 /// ビルド時にTrieを構築するためのノード
@@ -85,6 +91,8 @@ fn main() -> io::Result<()> {
         .join("src")
         .join("dictionary");
 
+    let part_of_speech_by_id = write_connection_costs(&dictionary_dir)?;
+
     // 既存と同じ方法で読みごとに候補を集約
     let mut entries = BTreeMap::<String, Vec<Entry>>::new();
 
@@ -115,11 +123,17 @@ fn main() -> io::Result<()> {
                 continue;
             };
 
+            let part_of_speech = part_of_speech_by_id
+                .get(usize::from(left_id))
+                .copied()
+                .unwrap_or(PartOfSpeech::Other);
+
             entries.entry(reading.to_owned()).or_default().push(Entry {
                 surface: surface.to_owned(),
                 left_id,
                 right_id,
                 cost,
+                part_of_speech,
             });
         }
     }
@@ -195,8 +209,8 @@ fn main() -> io::Result<()> {
         flat_entries.extend(candidates);
     }
 
-    // 連接コスト行列を生成し、辞書の文脈IDを検証する。
-    let connection_dimension = write_connection_costs(&dictionary_dir)?;
+    // 辞書の文脈IDを検証する
+    let connection_dimension = part_of_speech_by_id.len();
 
     for (index, entry) in flat_entries.iter().enumerate() {
         if usize::from(entry.left_id) >= connection_dimension {
@@ -235,7 +249,7 @@ fn main() -> io::Result<()> {
 
     let mut output = fs::File::create(output_path)?;
 
-    output.write_all(b"SMYTRI01")?;
+    output.write_all(b"SMYTRI02")?;
     write_u32(&mut output, node_count)?;
     write_u32(&mut output, entry_count)?;
 
@@ -253,6 +267,7 @@ fn main() -> io::Result<()> {
         write_u16(&mut output, entry.left_id)?;
         write_u16(&mut output, entry.right_id)?;
         output.write_all(&entry.cost.to_le_bytes())?;
+        output.write_all(&[entry.part_of_speech as u8])?;
         write_string(&mut output, &entry.surface)?;
     }
 
@@ -305,10 +320,9 @@ fn write_u32(output: &mut fs::File, value: u32) -> io::Result<()> {
 /// * `dictionary_dir`: 辞書ディレクトリのパス
 ///
 /// 戻り値:
-/// * `Ok(usize)`: 連接コスト行列の次元数
+/// * `Ok(Vec<PartOfSpeech>)`: 文脈IDに対応する品詞分類
 /// * `Err(io::Error)`: エラー発生時
-fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
-    // id.defを読み込み、文脈IDの数を数える
+fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<Vec<PartOfSpeech>> {
     let connection_path = dictionary_dir.join("connection_single_column.txt");
     let id_path = dictionary_dir.join("id.def");
 
@@ -319,6 +333,7 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
     let id_file = fs::File::open(&id_path)?;
     let id_reader = BufReader::new(id_file);
     let mut id_count = 0usize;
+    let mut part_of_speech_by_id = Vec::new();
 
     for (line_index, line) in id_reader.lines().enumerate() {
         let line = line?;
@@ -328,7 +343,8 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
             continue;
         }
 
-        let id_token = trimmed.split_whitespace().next().ok_or_else(|| {
+        let mut fields = trimmed.split_whitespace();
+        let id_token = fields.next().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("missing context ID at id.def line {}", line_index + 1),
@@ -354,6 +370,14 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
             ));
         }
 
+        let definition = fields.next().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("missing part of speech at id.def line {}", line_index + 1),
+            )
+        })?;
+
+        part_of_speech_by_id.push(parse_part_of_speech(definition));
         id_count += 1;
     }
 
@@ -385,7 +409,7 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
     }
 
     // 文脈IDの数と行列の次元が一致していることを確認
-    if dimension != id_count {
+    if dimension != part_of_speech_by_id.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("connection cost dimension mismatch: matrix={dimension}, id.def={id_count}"),
@@ -455,5 +479,28 @@ fn write_connection_costs(dictionary_dir: &PathBuf) -> io::Result<usize> {
 
     writer.flush()?;
 
-    Ok(dimension)
+    Ok(part_of_speech_by_id)
+}
+
+/// 品詞の定義文字列を解析し、PartOfSpeech列挙型に変換する。
+///
+/// 引数:
+/// * `definition`: 品詞の定義文字列
+///
+/// 戻り値:
+/// * `PartOfSpeech`: 変換された品詞
+fn parse_part_of_speech(definition: &str) -> PartOfSpeech {
+    let main_category = definition.split(',').next().unwrap_or_default();
+
+    match main_category {
+        "助詞" => PartOfSpeech::Particle,
+        "助動詞" => PartOfSpeech::Auxiliary,
+        "接頭詞" => PartOfSpeech::Prefix,
+        "記号" => PartOfSpeech::Symbol,
+        _ if definition.split(',').skip(1).any(|field| field == "接尾") => PartOfSpeech::Suffix,
+        _ if definition.split(',').skip(1).any(|field| field == "非自立") => {
+            PartOfSpeech::NonIndependent
+        }
+        _ => PartOfSpeech::Other,
+    }
 }

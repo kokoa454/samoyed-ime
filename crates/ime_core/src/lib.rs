@@ -7,6 +7,7 @@ mod hiragana_table;
 mod ime_state;
 mod kanji_converter;
 mod mode_converter;
+mod part_of_speech;
 mod romaji_input;
 mod romaji_table;
 

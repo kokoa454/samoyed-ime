@@ -1,5 +1,6 @@
 use crate::connection_costs::ConnectionCostProvider;
 use crate::dictionary::{DictEntry, Dictionary};
+use crate::part_of_speech::PartOfSpeech;
 use std::collections::{HashMap, HashSet};
 
 /// かな漢字変換の候補
@@ -10,9 +11,10 @@ pub struct KanjiCandidate {
     pub right_id: u16,        // 右ID
     pub word_cost: i32,       // 単語コスト
     pub contextual_cost: i64, // 文脈コスト
+    pub(crate) part_of_speech: PartOfSpeech,
 }
 
-/// 変換結果の1文節
+/// Viterbi経路上の1辞書項目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversionSegment {
     pub reading: String,                 // 読み
@@ -37,8 +39,15 @@ impl ConversionSegment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KanjiConversionResult {
     pub reading: String,                  // 読み
-    pub segments: Vec<ConversionSegment>, // 文節
+    pub segments: Vec<ConversionSegment>, // 辞書項目
     pub total_cost: i64,                  // 累積コスト
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BunsetsuRange {
+    pub(crate) start: usize, // 開始位置
+    pub(crate) end: usize,   // 終了位置
+    pub(crate) head: usize,  // 文節の代表位置
 }
 
 impl KanjiConversionResult {
@@ -56,6 +65,84 @@ impl KanjiConversionResult {
         }
 
         output
+    }
+
+    /// 文節の範囲を取得する。
+    ///
+    /// 戻り値:
+    /// * `Vec<BunsetsuRange>`: 文節の範囲
+    pub(crate) fn bunsetsu_ranges(&self) -> Vec<BunsetsuRange> {
+        let mut ranges = Vec::new();
+        let mut current_start = 0;
+        let mut current_head = None;
+
+        for (index, segment) in self.segments.iter().enumerate() {
+            let part_of_speech = segment
+                .selected_candidate()
+                .map(|candidate| candidate.part_of_speech)
+                .unwrap_or(PartOfSpeech::Other);
+
+            match part_of_speech {
+                PartOfSpeech::Prefix => {
+                    if current_head.is_some() && current_start < index {
+                        ranges.push(BunsetsuRange {
+                            start: current_start,
+                            end: index,
+                            head: current_head.take().unwrap(),
+                        });
+                        current_start = index;
+                    }
+                }
+                PartOfSpeech::Symbol => {
+                    if current_start < index {
+                        ranges.push(BunsetsuRange {
+                            start: current_start,
+                            end: index,
+                            head: current_head.unwrap_or(current_start),
+                        });
+                    }
+
+                    ranges.push(BunsetsuRange {
+                        start: index,
+                        end: index + 1,
+                        head: index,
+                    });
+                    current_start = index + 1;
+                    current_head = None;
+                }
+                PartOfSpeech::Particle
+                | PartOfSpeech::Auxiliary
+                | PartOfSpeech::Suffix
+                | PartOfSpeech::NonIndependent => {
+                    if current_head.is_none() {
+                        current_head = Some(index);
+                    }
+                }
+                _ => {
+                    if let Some(head) = current_head {
+                        if current_start < index {
+                            ranges.push(BunsetsuRange {
+                                start: current_start,
+                                end: index,
+                                head,
+                            });
+                            current_start = index;
+                        }
+                    }
+                    current_head = Some(index);
+                }
+            }
+        }
+
+        if current_start < self.segments.len() {
+            ranges.push(BunsetsuRange {
+                start: current_start,
+                end: self.segments.len(),
+                head: current_head.unwrap_or(current_start),
+            });
+        }
+
+        ranges
     }
 }
 
@@ -240,6 +327,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                 right_id: last_candidate.right_id,
                 word_cost: combined_word_cost,
                 contextual_cost: first_candidate.contextual_cost,
+                part_of_speech: first_candidate.part_of_speech,
             };
 
             merged.push(ConversionSegment {
@@ -498,6 +586,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                         right_id: candidate_node.entry.right_id,
                         word_cost: candidate_node.entry.cost,
                         contextual_cost,
+                        part_of_speech: candidate_node.entry.part_of_speech,
                     },
                 ));
             }
@@ -830,6 +919,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                             right_id: candidate_node.entry.right_id,
                             word_cost: candidate_node.entry.cost,
                             contextual_cost,
+                            part_of_speech: candidate_node.entry.part_of_speech,
                         },
                     ));
                 }
@@ -976,6 +1066,7 @@ impl<'a, C: ConnectionCostProvider> KanjiConverter<'a, C> {
                         right_id: 0,
                         word_cost: 0,
                         contextual_cost: 0,
+                        part_of_speech: PartOfSpeech::Other,
                     }],
                     selected_index: 0,
                 });
