@@ -163,10 +163,7 @@ impl ImeState {
         self.temporary_ascii_input = false;
         self.preserve_composition_text = false;
 
-        // 未変換ローマ字がある間はモードを変更しない
-        if self.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.cancel_dictionary_conversion();
         self.conversion_mode = None;
@@ -215,19 +212,7 @@ impl ImeState {
 
         self.cancel_dictionary_conversion();
 
-        // 未変換ローマ字（pending）がある場合、解決してCompositionに取り込む
-        if self.romaji_input.has_pending_input() {
-            let pending = self.romaji_input.get_pending_input();
-            let resolved = if pending == HALF_ALPHANUMERIC_N {
-                HIRAGANA_N.to_string()
-            } else {
-                pending.to_string()
-            };
-            for ch in resolved.chars() {
-                self.composition.insert(ch);
-            }
-            self.romaji_input.clear();
-        }
+        self.resolve_pending_input();
 
         let current: String = self.composition.get_content_units().iter().collect();
         let converted = convert_text_to_mode(&current, target_mode);
@@ -364,23 +349,7 @@ impl ImeState {
         self.cancel_dictionary_conversion();
         self.conversion_mode = None;
 
-        // 未変換ローマ字が残っている場合は、先にCompositionへ反映
-        if self.romaji_input.has_pending_input() {
-            let pending = self.romaji_input.get_pending_input();
-            let resolved = if pending == HALF_ALPHANUMERIC_N {
-                HIRAGANA_N.to_string()
-            } else {
-                pending.to_string()
-            };
-
-            let converted = self.convert_text(&resolved);
-
-            for ch in converted.chars() {
-                self.composition.insert(ch);
-            }
-
-            self.romaji_input.clear();
-        }
+        self.resolve_pending_input();
 
         self.temporary_ascii_input = true;
         self.preserve_composition_text = true;
@@ -580,19 +549,7 @@ impl ImeState {
         self.cancel_dictionary_conversion();
         self.conversion_mode = None;
 
-        // 未変換ローマ字があれば解決してCompositionに追加
-        if self.romaji_input.has_pending_input() {
-            let pending = self.romaji_input.get_pending_input();
-            let resolved = if pending == HALF_ALPHANUMERIC_N {
-                HIRAGANA_N.to_string()
-            } else {
-                pending.to_string()
-            };
-            for ch in resolved.chars() {
-                self.composition.insert(ch);
-            }
-            self.romaji_input.clear();
-        }
+        self.resolve_pending_input();
 
         if !is_shift
             && self.input_mode == InputMode::Hiragana
@@ -710,6 +667,30 @@ impl ImeState {
     /// * `bool`: 未変換ローマ字が存在する場合はtrue
     pub fn has_pending_input(&self) -> bool {
         self.romaji_input.has_pending_input()
+    }
+
+    /// 未変換ローマ字を確定し、Compositionへ反映する。
+    /// `n`は「ん」、それ以外の未完成入力は入力中の英字として残す。
+    pub fn resolve_pending_input(&mut self) {
+        self.last_romaji_fallback_undo = None;
+
+        if !self.romaji_input.has_pending_input() {
+            return;
+        }
+
+        let pending = self.romaji_input.get_pending_input();
+        let resolved = if pending == HALF_ALPHANUMERIC_N {
+            HIRAGANA_N.to_string()
+        } else {
+            pending.to_string()
+        };
+        let converted = self.convert_text(&resolved);
+
+        for ch in converted.chars() {
+            self.composition.insert(ch);
+        }
+
+        self.romaji_input.clear();
     }
 
     /// 入力文字を受け付けられるかどうかを取得する。
@@ -1357,9 +1338,7 @@ impl ImeState {
     pub fn delete(&mut self) {
         self.last_romaji_fallback_undo = None;
         self.cancel_dictionary_conversion();
-        if self.romaji_input.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.composition.delete();
     }
@@ -1368,9 +1347,7 @@ impl ImeState {
     pub fn move_cursor_left(&mut self) {
         self.last_romaji_fallback_undo = None;
         self.cancel_dictionary_conversion();
-        if self.romaji_input.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.composition.move_cursor_left();
     }
@@ -1379,9 +1356,7 @@ impl ImeState {
     pub fn move_cursor_right(&mut self) {
         self.last_romaji_fallback_undo = None;
         self.cancel_dictionary_conversion();
-        if self.romaji_input.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.composition.move_cursor_right();
     }
@@ -1390,9 +1365,7 @@ impl ImeState {
     pub fn move_cursor_to_head(&mut self) {
         self.last_romaji_fallback_undo = None;
         self.cancel_dictionary_conversion();
-        if self.romaji_input.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.composition.move_cursor_to_head();
     }
@@ -1401,9 +1374,7 @@ impl ImeState {
     pub fn move_cursor_to_tail(&mut self) {
         self.last_romaji_fallback_undo = None;
         self.cancel_dictionary_conversion();
-        if self.romaji_input.has_pending_input() {
-            return;
-        }
+        self.resolve_pending_input();
 
         self.composition.move_cursor_to_tail();
     }
@@ -1861,14 +1832,16 @@ mod tests {
     }
 
     #[test]
-    fn test_switch_kana_type_does_nothing_with_active_input() {
+    fn test_switch_kana_type_resolves_pending_input() {
         let mut state = ImeState::new();
 
         state.input_char('k'); // 未確定ローマ字あり
 
         state.apply_mode_command(ModeCommand::SwitchKanaType);
 
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana);
+        assert_eq!(state.get_input_mode(), InputMode::FullWidthKatakana);
+        assert!(!state.has_pending_input());
+        assert_eq!(state.get_display_text(), "ｋ");
     }
 
     #[test]
@@ -2036,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_mode_command_blocked_when_pending_romaji() {
+    fn test_apply_mode_command_resolves_pending_romaji() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::Hiragana);
 
@@ -2044,24 +2017,25 @@ mod tests {
         state.input_char('k');
         assert!(state.has_pending_input());
 
-        // 未変換ローマ字がある間はモード切替コマンドが無視される
+        // pendingを全角英字として確定してからモードを切り替える
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana);
-
-        state.apply_mode_command(ModeCommand::SwitchKanaType);
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana);
-
-        state.apply_mode_command(ModeCommand::SetInputMode(InputMode::HalfWidthAlphanumeric));
-        assert_eq!(state.get_input_mode(), InputMode::Hiragana);
-
-        // ローマ字を完成させる
-        state.input_char('a');
         assert!(!state.has_pending_input());
-        assert_eq!(state.get_display_text(), "か");
-
-        // 未変換ローマ字が無くなればモード切替可能
-        state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
+        assert_eq!(state.get_display_text(), "k");
+
+        let mut state = ImeState::new();
+        state.input_char('n');
+        state.apply_mode_command(ModeCommand::SwitchKanaType);
+        assert!(!state.has_pending_input());
+        assert_eq!(state.get_input_mode(), InputMode::FullWidthKatakana);
+        assert_eq!(state.get_display_text(), "ン");
+
+        let mut state = ImeState::new();
+        state.input_char('k');
+        state.apply_mode_command(ModeCommand::SetInputMode(InputMode::HalfWidthAlphanumeric));
+        assert!(!state.has_pending_input());
+        assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
+        assert_eq!(state.get_display_text(), "k");
     }
 
     // ============================================================
@@ -3905,6 +3879,50 @@ mod tests {
 
         assert!(!state.has_pending_input());
         assert_eq!(state.get_display_text(), "");
+    }
+
+    #[test]
+    fn test_delete_resolves_pending_before_deleting() {
+        let mut state = ImeState::new();
+        for ch in "ai".chars() {
+            state.input_char(ch);
+        }
+        state.move_cursor_left();
+        state.input_char('k');
+
+        assert!(state.has_pending_input());
+        assert_eq!(state.get_display_text(), "あｋい");
+
+        state.delete();
+
+        assert!(!state.has_pending_input());
+        assert_eq!(state.get_display_text(), "あｋ");
+        assert_eq!(state.get_cursor_pos(), 2);
+    }
+
+    #[test]
+    fn test_cursor_operations_resolve_pending_before_moving() {
+        let operations: [(fn(&mut ImeState), usize); 4] = [
+            (ImeState::move_cursor_left, 1),
+            (ImeState::move_cursor_right, 3),
+            (ImeState::move_cursor_to_head, 0),
+            (ImeState::move_cursor_to_tail, 3),
+        ];
+
+        for (move_cursor, expected_cursor) in operations {
+            let mut state = ImeState::new();
+            for ch in "ai".chars() {
+                state.input_char(ch);
+            }
+            state.move_cursor_left();
+            state.input_char('k');
+
+            move_cursor(&mut state);
+
+            assert!(!state.has_pending_input());
+            assert_eq!(state.get_display_text(), "あｋい");
+            assert_eq!(state.get_cursor_pos(), expected_cursor);
+        }
     }
 
     /// カーソルが文字列の途中にある場合、Backspaceは左側の文字を削除する。

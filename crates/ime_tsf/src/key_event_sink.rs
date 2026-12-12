@@ -67,7 +67,7 @@ impl KeyEventSink {
     }
 
     /// 現在のIME状態から、キーに対応するEditActionを取得する。
-    /// 
+    ///
     /// 引数:
     /// * `vk`: Virtual Key code
     /// * `lparam`: キーイベントのLPARAM

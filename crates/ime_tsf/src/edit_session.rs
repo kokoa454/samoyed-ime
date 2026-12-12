@@ -911,6 +911,12 @@ impl SamoyedIMEEditSession {
     /// * `Ok(())`: 成功した場合
     /// * `Err(_)`: 失敗した場合
     unsafe fn commit(&self, ec: u32) -> WinResult<()> {
+        unsafe {
+            self.update_state_and_text(ec, |ime_state| {
+                ime_state.resolve_pending_input();
+            })?;
+        }
+
         self.end_candidate_ui()?;
         let composition = {
             let state = self.state.lock().unwrap();
