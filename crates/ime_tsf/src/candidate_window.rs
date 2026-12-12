@@ -3,29 +3,29 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+use windows::core::{implement, w, Interface, Ref, Result as WinResult, BOOL};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
-    DRAW_TEXT_FORMAT, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, HGDIOBJ,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SRCCOPY, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    InvalidateRect, MonitorFromRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfContext, ITfEditSession, ITfEditSession_Impl, ITfSource, ITfTextLayoutSink,
-    ITfTextLayoutSink_Impl, TF_E_NOLAYOUT, TF_ES_ASYNC, TF_ES_READ, TF_LC_CHANGE, TfLayoutCode,
+    ITfTextLayoutSink_Impl, TfLayoutCode, TF_ES_ASYNC, TF_ES_READ, TF_E_NOLAYOUT, TF_LC_CHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect, HWND_MESSAGE,
-    HWND_TOPMOST, IsWindow, KillTimer, LWA_ALPHA, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_LAYERED,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, KillTimer,
+    PostMessageW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWLP_WNDPROC, HWND_MESSAGE, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_TIMER, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, Interface, Ref, Result as WinResult, implement, w};
 
 use crate::logging::log;
 
@@ -416,6 +416,67 @@ fn selection_row_top(candidate_count: usize, selection: usize) -> f32 {
     (CANDIDATE_VERTICAL_PADDING + visible_index as i32 * CANDIDATE_ROW_HEIGHT) as f32
 }
 
+/// 指定された矩形が属するモニターの作業領域を取得する。
+///
+/// 引数:
+/// * `rect`: 取得するモニターの矩形
+///
+/// 戻り値:
+/// * `Option<RECT>`: 取得した作業領域、またはNone
+fn monitor_work_area(rect: &RECT) -> Option<RECT> {
+    let monitor = unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT::default(),
+        rcWork: RECT::default(),
+        dwFlags: 0,
+    };
+
+    unsafe {
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
+    }
+}
+
+/// 候補ウィンドウの位置とサイズを計算する。
+///
+/// 引数:
+/// * `anchor`: アンカーの矩形
+/// * `work_area`: 作業領域の矩形
+/// * `desired_height`: 欲しい高さ
+///
+/// 戻り値:
+/// * `(i32, i32, i32, i32)`: (left, top, width, height)
+fn candidate_window_bounds(
+    anchor: RECT,
+    work_area: RECT,
+    desired_height: i32,
+) -> (i32, i32, i32, i32) {
+    let work_width = (work_area.right - work_area.left).max(1);
+    let work_height = (work_area.bottom - work_area.top).max(1);
+    let width = CANDIDATE_WIDTH.min(work_width);
+    let height = desired_height.clamp(1, work_height);
+    let below = (work_area.bottom - anchor.bottom).max(0);
+    let above = (anchor.top - work_area.top).max(0);
+
+    let (top, height) = if below >= height {
+        (anchor.bottom, height)
+    } else if above >= height {
+        (anchor.top - height, height)
+    } else if below >= above {
+        (anchor.bottom, height.min(below.max(1)))
+    } else {
+        let height = height.min(above.max(1));
+        (anchor.top - height, height)
+    };
+
+    let left = anchor.left.clamp(work_area.left, work_area.right - width);
+    let top = top.clamp(work_area.top, work_area.bottom - height);
+
+    (left, top, width, height)
+}
+
 /// 候補ウィンドウの位置と候補情報を更新し、表示を要求する。
 ///
 /// 引数:
@@ -442,10 +503,9 @@ fn queue_candidate_window_update(
         let target_y = selection_row_top(candidates.len(), selection);
 
         let new_anchor = !state.anchor_locked || !state.visible || state.fade_target == 0;
+        state.rect = rect;
 
-        // 新しい表示セッションのときだけ位置を取得
         if new_anchor {
-            state.rect = rect;
             state.applied_bounds = None;
             state.anchor_locked = true;
         }
@@ -828,7 +888,7 @@ unsafe extern "system" fn candidate_window_proc(
 /// 引数:
 /// * `show`: trueならフェードインして表示、falseならフェードアウトして非表示
 fn refresh_candidate_window(show: bool) {
-    let (handle, rect, candidates, alpha, start_timer, should_show_window, should_position, bounds) = {
+    let (handle, rect, alpha, start_timer, should_show_window, height) = {
         let mut state = state().lock().unwrap();
 
         let Some(handle) = state.candidate_window else {
@@ -862,17 +922,6 @@ fn refresh_candidate_window(show: bool) {
                 MAX_CANDIDATE_HEIGHT,
             );
 
-        let bounds = (state.rect.left, state.rect.bottom, CANDIDATE_WIDTH, height);
-
-        // 位置が2px以上変化した場合、またはサイズが変わった場合だけ移動
-        let should_position = show
-            && state.applied_bounds.is_none_or(|old| {
-                (old.0 - bounds.0).abs() >= 2
-                    || (old.1 - bounds.1).abs() >= 2
-                    || old.2 != bounds.2
-                    || old.3 != bounds.3
-            });
-
         let needs_animation =
             state.fade_alpha != state.fade_target || state.selection_animation_active;
 
@@ -885,14 +934,33 @@ fn refresh_candidate_window(show: bool) {
         (
             handle,
             state.rect,
-            state.candidates.clone(),
             state.fade_alpha,
             start_timer,
             show && !was_visible,
-            should_position,
-            bounds,
+            height,
         )
     };
+
+    let bounds = if show {
+        match monitor_work_area(&rect) {
+            Some(work_area) => candidate_window_bounds(rect, work_area, height),
+            None => {
+                log("[SamoyedIME] Could not get monitor work area; using the composition position");
+                (rect.left, rect.bottom, CANDIDATE_WIDTH, height)
+            }
+        }
+    } else {
+        (rect.left, rect.bottom, CANDIDATE_WIDTH, height)
+    };
+
+    // 位置が2px以上変化した場合、またはサイズが変わった場合だけ移動
+    let should_position = show
+        && state().lock().unwrap().applied_bounds.is_none_or(|old| {
+            (old.0 - bounds.0).abs() >= 2
+                || (old.1 - bounds.1).abs() >= 2
+                || old.2 != bounds.2
+                || old.3 != bounds.3
+        });
 
     let hwnd = HWND(handle as *mut _);
 
@@ -952,9 +1020,6 @@ fn refresh_candidate_window(show: bool) {
             }
         }
     }
-
-    let _ = rect;
-    let _ = candidates;
 }
 
 /// タイマーが使えない場合、アニメーションを即座に完了させる。
@@ -1333,4 +1398,72 @@ fn composition_rect(
     }
 
     Ok(rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_window_flips_above_when_below_does_not_fit() {
+        let anchor = RECT {
+            left: 100,
+            top: 1000,
+            right: 200,
+            bottom: 1020,
+        };
+        let work_area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        assert_eq!(
+            candidate_window_bounds(anchor, work_area, 270),
+            (100, 730, 300, 270)
+        );
+    }
+
+    #[test]
+    fn candidate_window_stays_below_when_it_fits() {
+        let anchor = RECT {
+            left: 100,
+            top: 100,
+            right: 200,
+            bottom: 120,
+        };
+        let work_area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        assert_eq!(
+            candidate_window_bounds(anchor, work_area, 270),
+            (100, 120, 300, 270)
+        );
+    }
+
+    #[test]
+    fn candidate_window_clamps_to_work_area_when_neither_side_fits() {
+        let anchor = RECT {
+            left: 1800,
+            top: 140,
+            right: 1900,
+            bottom: 160,
+        };
+        let work_area = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 300,
+        };
+
+        assert_eq!(
+            candidate_window_bounds(anchor, work_area, 270),
+            (1620, 160, 300, 140)
+        );
+    }
 }
