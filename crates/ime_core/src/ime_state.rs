@@ -47,12 +47,11 @@ struct RomajiFallbackUndo {
     romaji_input: RomajiInput,
 }
 
-/// 辞書変換の複数経路と選択状態の管理
+/// 辞書変換の複数経路と文節境界の管理
 #[derive(Clone, PartialEq, Eq)]
 struct DictionaryConversionState {
     paths: Vec<KanjiConversionResult>,        // 複数の変換経路
     bunsetsu_ranges: Vec<Vec<BunsetsuRange>>, // 経路ごとの文節境界
-    selected_path_index: usize,               // 現在選択されている変換経路のインデックス
 }
 
 impl DictionaryConversionState {
@@ -76,30 +75,27 @@ impl DictionaryConversionState {
         Some(Self {
             paths,
             bunsetsu_ranges,
-            selected_path_index: 0,
         })
     }
 
-    /// 現在選択されている変換経路を取得する。
+    /// 最良の変換経路を取得する。
     ///
     /// 戻り値:
-    /// * `Option<&KanjiConversionResult>`: 選択されている変換経路。存在しない場合はNone
+    /// * `Option<&KanjiConversionResult>`: 最良の変換経路。存在しない場合はNone
     fn current_path(&self) -> Option<&KanjiConversionResult> {
-        self.paths.get(self.selected_path_index)
+        self.paths.first()
     }
 
-    /// 現在選択されている変換経路を可変参照で取得する。
+    /// 最良の変換経路を可変参照で取得する。
     ///
     /// 戻り値:
-    /// * `Option<&mut KanjiConversionResult>`: 選択されている変換経路。存在しない場合はNone
+    /// * `Option<&mut KanjiConversionResult>`: 最良の変換経路。存在しない場合はNone
     fn current_path_mut(&mut self) -> Option<&mut KanjiConversionResult> {
-        self.paths.get_mut(self.selected_path_index)
+        self.paths.first_mut()
     }
 
     fn current_bunsetsu_ranges(&self) -> Option<&[BunsetsuRange]> {
-        self.bunsetsu_ranges
-            .get(self.selected_path_index)
-            .map(Vec::as_slice)
+        self.bunsetsu_ranges.first().map(Vec::as_slice)
     }
 }
 
@@ -1104,8 +1100,7 @@ impl ImeState {
         let Some(conversion) = self.dictionary_conversion.as_mut() else {
             return false;
         };
-        let selected_path_index = conversion.selected_path_index;
-        let Some(old_ranges) = conversion.bunsetsu_ranges.get(selected_path_index) else {
+        let Some(old_ranges) = conversion.bunsetsu_ranges.first() else {
             return false;
         };
         let Some(first_range) = old_ranges.get(first_range_index).copied() else {
@@ -1150,12 +1145,15 @@ impl ImeState {
             updated_ranges.push(range);
         }
 
-        let Some(path) = conversion.paths.get_mut(selected_path_index) else {
+        let Some(path) = conversion.paths.first_mut() else {
+            return false;
+        };
+        let Some(ranges) = conversion.bunsetsu_ranges.first_mut() else {
             return false;
         };
         path.segments
             .splice(segment_start..segment_end, replacement_segments);
-        conversion.bunsetsu_ranges[selected_path_index] = updated_ranges;
+        *ranges = updated_ranges;
 
         self.dictionary_segment_index = selected_head;
         let Some(surface) = conversion
@@ -1167,95 +1165,6 @@ impl ImeState {
         self.replace_composition(&surface);
         self.update_dictionary_candidate_view();
         true
-    }
-
-    /// N-bestの変換経路を前後に切り替える。
-    ///
-    /// 引数:
-    /// * `forward`: trueなら次の経路、falseなら前の経路
-    ///
-    /// 戻り値:
-    /// * `bool`: 経路を切り替えた場合はtrue
-    fn select_dictionary_path(&mut self, forward: bool) -> bool {
-        let Some(conversion) = self.dictionary_conversion.as_mut() else {
-            return false;
-        };
-
-        let count = conversion.paths.len();
-
-        // 切り替え可能な経路がない場合
-        if count <= 1 {
-            return false;
-        }
-
-        conversion.selected_path_index = if forward {
-            (conversion.selected_path_index + 1) % count
-        } else if conversion.selected_path_index == 0 {
-            count - 1
-        } else {
-            conversion.selected_path_index - 1
-        };
-
-        // 別経路では文節構造が異なる可能性があるため先頭に戻す
-        self.dictionary_segment_index = self
-            .dictionary_conversion
-            .as_ref()
-            .and_then(DictionaryConversionState::current_bunsetsu_ranges)
-            .and_then(|ranges| ranges.first().map(|range| range.head))
-            .unwrap_or(0);
-
-        let Some(surface) = self
-            .dictionary_conversion
-            .as_ref()
-            .and_then(|state| state.current_path())
-            .map(|path| path.surface())
-        else {
-            return false;
-        };
-
-        // 新しい経路の先頭文節に候補一覧を同期
-        self.update_dictionary_candidate_view();
-
-        // Compositionに新しい経路の文字列を反映
-        self.replace_composition(&surface);
-
-        true
-    }
-
-    /// 次のN-best変換経路を選択する。
-    ///
-    /// 戻り値:
-    /// * `bool`: 経路を切り替えた場合はtrue
-    pub fn select_next_dictionary_path(&mut self) -> bool {
-        self.select_dictionary_path(true)
-    }
-
-    /// 前のN-best変換経路を選択する。
-    ///
-    /// 戻り値:
-    /// * `bool`: 経路を切り替えた場合はtrue
-    pub fn select_previous_dictionary_path(&mut self) -> bool {
-        self.select_dictionary_path(false)
-    }
-
-    /// 現在選択されている変換経路のインデックスを取得する。
-    ///
-    /// 戻り値:
-    /// * `Option<usize>`: 0始まりの経路番号。変換中でなければNone
-    pub fn get_dictionary_path_index(&self) -> Option<usize> {
-        self.dictionary_conversion
-            .as_ref()
-            .map(|state| state.selected_path_index)
-    }
-
-    /// N-bestで保持している変換経路数を取得する。
-    ///
-    /// 戻り値:
-    /// * `usize`: 変換経路数。変換中でなければ0
-    pub fn get_dictionary_path_count(&self) -> usize {
-        self.dictionary_conversion
-            .as_ref()
-            .map_or(0, |state| state.paths.len())
     }
 
     /// 現在選択されているN-best経路の診断情報を取得する。
@@ -1276,8 +1185,7 @@ impl ImeState {
         // 経路全体の情報
         let _ = writeln!(
             &mut output,
-            "[NBest] path={}/{} reading={:?} total_cost={}",
-            conversion.selected_path_index + 1,
+            "[NBest] path=1/{} reading={:?} total_cost={}",
             conversion.paths.len(),
             path.reading,
             path.total_cost,
@@ -4310,9 +4218,6 @@ mod tests {
             "複数の変換経路が保持されていない"
         );
 
-        // 最初は最良経路が選択されていること
-        assert_eq!(conversion.selected_path_index, 0);
-
         let first_path = conversion
             .current_path()
             .expect("現在の変換経路が存在すること");
@@ -4334,115 +4239,6 @@ mod tests {
             has_split_path,
             "期待する文節分割 [はった][よいち] がN-bestに含まれていない"
         );
-    }
-
-    #[test]
-    fn test_dictionary_path_navigation_wraps() {
-        let mut state = convert_romaji_for_regression("hattayoichi");
-
-        let count = state.get_dictionary_path_count();
-
-        assert!(count > 1);
-        assert_eq!(state.get_dictionary_path_index(), Some(0));
-
-        let first_surface = state.get_display_text();
-
-        assert!(state.select_next_dictionary_path());
-        assert_eq!(state.get_dictionary_path_index(), Some(1));
-
-        let conversion = state.dictionary_conversion.as_ref().unwrap();
-        assert_eq!(
-            state.get_display_text(),
-            conversion.current_path().unwrap().surface()
-        );
-
-        assert!(state.select_previous_dictionary_path());
-        assert_eq!(state.get_dictionary_path_index(), Some(0));
-        assert_eq!(state.get_display_text(), first_surface);
-
-        // 最初の経路から前へ移動すると最後の経路へ進む
-        assert!(state.select_previous_dictionary_path());
-        assert_eq!(state.get_dictionary_path_index(), Some(count - 1));
-
-        // 最後から次へ進むと最初に戻る
-        assert!(state.select_next_dictionary_path());
-        assert_eq!(state.get_dictionary_path_index(), Some(0));
-    }
-
-    #[test]
-    fn test_dictionary_path_navigation_resets_segment_and_candidates() {
-        let mut state = convert_romaji_for_regression("hattayoichi");
-
-        // [はった][よいち] の経路を探す
-        let split_path_index = state
-            .dictionary_conversion
-            .as_ref()
-            .expect("N-best変換結果が存在すること")
-            .paths
-            .iter()
-            .position(|path| {
-                path.segments.len() == 2
-                    && path.segments[0].reading == "はった"
-                    && path.segments[1].reading == "よいち"
-            })
-            .expect("期待する2文節の経路が存在すること");
-
-        // 対象の経路まで移動する
-        for _ in 0..split_path_index {
-            assert!(state.select_next_dictionary_path());
-        }
-
-        assert_eq!(state.get_dictionary_path_index(), Some(split_path_index));
-
-        // 2文節目へ移動できること
-        assert!(state.move_to_next_dictionary_segment());
-        assert_eq!(state.dictionary_segment_index, 1);
-
-        // 次の経路へ切り替える
-        assert!(state.select_next_dictionary_path());
-
-        let expected_path_index = (split_path_index + 1) % state.get_dictionary_path_count();
-
-        assert_eq!(state.get_dictionary_path_index(), Some(expected_path_index));
-
-        // 経路切り替え後は先頭文節に戻ること
-        assert_eq!(state.dictionary_segment_index, 0);
-
-        // 新しい経路の先頭文節に候補一覧が同期されること
-        let (expected_candidates, expected_selected_index) = {
-            let conversion = state.dictionary_conversion.as_ref().unwrap();
-            let first_segment = &conversion.current_path().unwrap().segments[0];
-
-            (
-                first_segment
-                    .candidates
-                    .iter()
-                    .map(|candidate| candidate.surface.clone())
-                    .collect::<Vec<_>>(),
-                first_segment.selected_index,
-            )
-        };
-
-        assert_eq!(
-            state.get_dictionary_candidates(),
-            expected_candidates.as_slice()
-        );
-
-        assert_eq!(
-            state.get_dictionary_candidate_index(),
-            Some(expected_selected_index)
-        );
-    }
-
-    #[test]
-    fn test_dictionary_path_navigation_without_conversion() {
-        let mut state = ImeState::new();
-
-        assert_eq!(state.get_dictionary_path_count(), 0);
-        assert_eq!(state.get_dictionary_path_index(), None);
-
-        assert!(!state.select_next_dictionary_path());
-        assert!(!state.select_previous_dictionary_path());
     }
 
     #[test]
