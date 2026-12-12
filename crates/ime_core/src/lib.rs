@@ -14,3 +14,8 @@ mod romaji_table;
 pub use ime_state::ImeState;
 pub use ime_state::InputMode;
 pub use ime_state::ModeCommand;
+
+/// 埋め込み辞書を事前に読み込み、初回変換時の解析を避ける。
+pub fn preload_dictionary() {
+    dictionary::Dictionary::embedded();
+}

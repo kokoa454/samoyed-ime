@@ -1,20 +1,20 @@
 use std::collections::HashSet;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use ime_core::ImeState;
+use windows::core::{implement, Interface, Ref, Result as WinResult, GUID};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement,
-    ITfCompartmentMgr, ITfComposition, ITfContext, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink,
-    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
+    IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement, ITfCompartmentMgr, ITfComposition,
+    ITfContext, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink, ITfKeystrokeMgr,
+    ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
-use windows::core::{GUID, Interface, Ref, Result as WinResult, implement};
 
-use crate::LIVE_OBJECT_COUNT;
 use crate::candidate_ui::CandidateUiState;
 use crate::candidate_window;
 use crate::display_attribute::{DisplayAttributeProvider, EnumDisplayAttributeInfo};
@@ -22,6 +22,42 @@ use crate::edit_session::{EditAction, SamoyedIMEEditSession};
 use crate::key_event_sink::KeyEventSink;
 use crate::lang_bar::SamoyedLangBarItem;
 use crate::logging::log;
+use crate::LIVE_OBJECT_COUNT;
+
+static DICTIONARY_PRELOAD_STARTED: AtomicBool = AtomicBool::new(false);
+
+struct BackgroundModuleReference;
+
+impl Drop for BackgroundModuleReference {
+    /// BackgroundModuleReferenceのDrop実装。
+    fn drop(&mut self) {
+        LIVE_OBJECT_COUNT.fetch_sub(1, SeqCst);
+    }
+}
+
+/// 辞書を非同期でプリロードする。
+fn preload_dictionary_async() {
+    if DICTIONARY_PRELOAD_STARTED.swap(true, SeqCst) {
+        return;
+    }
+
+    LIVE_OBJECT_COUNT.fetch_add(1, SeqCst);
+
+    if let Err(error) = std::thread::Builder::new()
+        .name("SamoyedIME dictionary preload".to_string())
+        .spawn(|| {
+            let _module_reference = BackgroundModuleReference;
+            ime_core::preload_dictionary();
+        })
+    {
+        LIVE_OBJECT_COUNT.fetch_sub(1, SeqCst);
+        DICTIONARY_PRELOAD_STARTED.store(false, SeqCst);
+        log(&format!(
+            "[SamoyedIME] Dictionary preload thread could not start: {:?}",
+            error
+        ));
+    }
+}
 
 /// TSF Text Service本体
 #[implement(ITfTextInputProcessor, ITfDisplayAttributeProvider)]
@@ -88,6 +124,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
         // ITfThreadMgrからITfKeystrokeMgrを取得
         let keystroke_mgr: ITfKeystrokeMgr = thread_mgr.cast()?;
+
+        preload_dictionary_async();
 
         // TextServiceの状態を更新
         {
