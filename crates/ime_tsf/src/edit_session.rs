@@ -212,6 +212,7 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                 // IMEの開閉状態を変更
                 EditAction::SetOpen(is_open, target_mode) => {
                     let result = self.set_open(ec, *is_open, *target_mode);
+                    SharedState::notify_lang_bar_update(&self.state);
                     if result.is_ok() {
                         self.show_mode_indicator(ec);
                     }
@@ -223,6 +224,7 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                     let result = self.update_state_and_text(ec, |ime_state| {
                         ime_state.apply_mode_command(*command);
                     });
+                    SharedState::sync_input_mode_compartment(&self.state);
                     SharedState::notify_lang_bar_update(&self.state);
                     if result.is_ok() {
                         self.show_mode_indicator(ec);

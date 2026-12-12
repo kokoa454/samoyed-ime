@@ -32,6 +32,9 @@ $langId = 0x0411
 $keyboardCategory = "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
 $inputModeCategory = "{CCF05DD7-4A87-11D7-A6E2-00065B84435C}"
 $systemTrayCategory = "{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
+$immersiveSupportCategory = "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
+$uiElementEnabledCategory = "{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}"
+$displayProviderCategory = "{046B8C80-1647-40F7-9B21-B93B81AABC1B}"
 
 # プロファイルアイコン
 $iconPathCandidate = Join-Path $PSScriptRoot "samoyed-ime.ico"
@@ -377,7 +380,22 @@ Write-Host "Registered TSF profile."
     $systemTrayCategory
 )
 
-Write-Host "Registered keyboard TIP, input mode and system tray categories."
+[SamoyedTsfRegistration]::RegisterCategory(
+    $clsid,
+    $immersiveSupportCategory
+)
+
+[SamoyedTsfRegistration]::RegisterCategory(
+    $clsid,
+    $uiElementEnabledCategory
+)
+
+[SamoyedTsfRegistration]::RegisterCategory(
+    $clsid,
+    $displayProviderCategory
+)
+
+Write-Host "Registered keyboard TIP, input mode, system tray, immersive, UI element and display provider categories."
 
 Write-Host ""
 Write-Host "Samoyed IME system registration completed."

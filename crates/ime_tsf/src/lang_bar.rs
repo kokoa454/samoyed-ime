@@ -1,17 +1,27 @@
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows::Win32::Foundation::{COLORREF, E_POINTER, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::TextServices::{
-    ITfLangBarItem, ITfLangBarItem_Impl, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
-    ITfLangBarItemSink, ITfMenu, ITfSource, ITfSource_Impl, TF_LANGBARITEMINFO, TF_LBI_DESC_MAXLEN,
-    TF_LBI_ICON, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
-    TfLBIClick,
+    ITfContext, ITfLangBarItem, ITfLangBarItem_Impl, ITfLangBarItemButton,
+    ITfLangBarItemButton_Impl, ITfLangBarItemSink, ITfMenu, ITfSource, ITfSource_Impl,
+    TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_DESC_MAXLEN,
+    TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_STYLE_TEXTCOLORICON,
+    TF_LBMENUF_RADIOCHECKED, TF_LBMENUF_SEPARATOR, TfLBIClick,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
-use windows::core::{BOOL, GUID, Interface, Ref, Result as WinResult, implement};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CheckMenuRadioItem, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+    DestroyMenu, DestroyWindow, GetCursorPos, HICON, ICONINFO, MF_BYCOMMAND, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SW_SHOWNORMAL, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{BOOL, GUID, Interface, PCWSTR, Ref, Result as WinResult, implement, w};
 
-use ime_core::InputMode;
+use ime_core::{InputMode, ModeCommand};
 
 use crate::CLSID_SAMOYED_IME;
 use crate::edit_session::EditAction;
@@ -19,6 +29,92 @@ use crate::logging::log;
 use crate::text_input_processor::SharedState;
 
 const LF_FACESIZE: usize = 32; // フォントフェイス名の最大バイト数
+
+const MENU_ID_HIRAGANA: u32 = 1;
+const MENU_ID_FULL_KATAKANA: u32 = 2;
+const MENU_ID_HALF_KATAKANA: u32 = 3;
+const MENU_ID_FULL_ALPHA: u32 = 4;
+const MENU_ID_HALF_ALPHA: u32 = 5;
+const MENU_ID_IME_OFF: u32 = 6;
+const MENU_ID_SETTINGS: u32 = 7;
+
+/// トレイ右クリックメニューの項目
+enum TrayMenuItem {
+    Command {
+        id: u32, // メニューID
+        label: &'static str, // 表示用文字列
+        checked: bool, // チェック状態
+    },
+    Separator,
+}
+
+/// トレイ右クリックメニューに表示する項目一覧を生成する。
+/// 
+/// 引数:
+/// * `mode`: 現在の入力モード
+/// * `is_open`: IMEがONかどうか
+/// 
+/// 戻り値:
+/// * `Vec<TrayMenuItem>`: メニュー項目の一覧
+fn tray_menu_items(mode: InputMode, is_open: bool) -> Vec<TrayMenuItem> {
+    vec![
+        TrayMenuItem::Command {
+            id: MENU_ID_HIRAGANA,
+            label: "ひらがな (あ)",
+            checked: is_open && mode == InputMode::Hiragana,
+        },
+        TrayMenuItem::Command {
+            id: MENU_ID_FULL_KATAKANA,
+            label: "全角カタカナ (ア)",
+            checked: is_open && mode == InputMode::FullWidthKatakana,
+        },
+        TrayMenuItem::Command {
+            id: MENU_ID_HALF_KATAKANA,
+            label: "半角カタカナ (ｱ)",
+            checked: is_open && mode == InputMode::HalfWidthKatakana,
+        },
+        TrayMenuItem::Command {
+            id: MENU_ID_FULL_ALPHA,
+            label: "全角英数 (Ａ)",
+            checked: is_open && mode == InputMode::FullWidthAlphanumeric,
+        },
+        TrayMenuItem::Command {
+            id: MENU_ID_HALF_ALPHA,
+            label: "半角英数 (_A)",
+            checked: is_open && mode == InputMode::HalfWidthAlphanumeric,
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
+            id: MENU_ID_IME_OFF,
+            label: "IMEオフ (A)",
+            checked: !is_open,
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
+            id: MENU_ID_SETTINGS,
+            label: "設定...",
+            checked: false,
+        },
+    ]
+}
+
+/// メニューIDから入力モードを取得する。
+/// 
+/// 引数:
+/// * `id`: メニューID
+/// 
+/// 戻り値:
+/// * `Option<InputMode>`: 入力モードが対応する場合は Some(mode), それ以外は None
+fn menu_id_to_input_mode(id: u32) -> Option<InputMode> {
+    match id {
+        MENU_ID_HIRAGANA => Some(InputMode::Hiragana),
+        MENU_ID_FULL_KATAKANA => Some(InputMode::FullWidthKatakana),
+        MENU_ID_HALF_KATAKANA => Some(InputMode::HalfWidthKatakana),
+        MENU_ID_FULL_ALPHA => Some(InputMode::FullWidthAlphanumeric),
+        MENU_ID_HALF_ALPHA => Some(InputMode::HalfWidthAlphanumeric),
+        _ => None,
+    }
+}
 
 /// 入力モードに対応する表示情報
 ///
@@ -60,15 +156,124 @@ impl SamoyedLangBarItem {
 
     /// 変更時に呼び出して表示を更新する。
     pub fn update(&self) {
-        let sink = {
+        SharedState::notify_lang_bar_update(&self.state);
+    }
+
+    /// 現在のフォーカスコンテキストを取得する。
+    /// 
+    /// 戻り値:
+    /// * `Option<ITfContext>`: フォーカスコンテキストが取得できた場合は Some(context), それ以外は None
+    fn focused_context(&self) -> Option<ITfContext> {
+        let thread_mgr = {
             let state = self.state.lock().unwrap();
-            state.lang_bar_item_sink.clone()
+            state.thread_mgr.clone()
         };
 
-        if let Some(sink) = sink {
-            if let Err(e) = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_TEXT | TF_LBI_TOOLTIP) } {
-                log(&format!("[SamoyedIME] OnUpdate failed: {:?}", e));
+        let Some(thread_mgr) = thread_mgr else {
+            log("[SamoyedIME] LangBarItem has no thread manager");
+            return None;
+        };
+
+        let document_mgr = match unsafe { thread_mgr.GetFocus() } {
+            Ok(doc) => doc,
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Could not get focused TSF document: {:?}",
+                    error
+                ));
+                return None;
             }
+        };
+
+        match unsafe { document_mgr.GetTop() } {
+            Ok(context) => Some(context),
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Could not get focused TSF context: {:?}",
+                    error
+                ));
+                None
+            }
+        }
+    }
+
+    /// コンテキストが利用可能ならEditSession経由で操作し、無ければ直接状態を更新する。
+    /// 
+    /// 引数:
+    /// * `is_open`: IMEがONかどうか
+    /// * `target_mode`: 変更する入力モード（Noneの場合は変更しない）
+    /// * `command`: モード変更コマンド（Noneの場合は変更しない）
+    fn request_open_or_mode_change(
+        &self,
+        is_open: bool,
+        target_mode: Option<InputMode>,
+        command: Option<ModeCommand>,
+    ) {
+        if let Some(context) = self.focused_context() {
+            let action = if let Some(cmd) = command {
+                EditAction::ApplyModeCommand(cmd)
+            } else {
+                EditAction::SetOpen(is_open, target_mode)
+            };
+
+            if SharedState::request_edit_session(self.state.clone(), &context, action).is_ok() {
+                return;
+            }
+        }
+
+        if let Some(cmd) = command {
+            {
+                let mut state = self.state.lock().unwrap();
+                state.ime_state.apply_mode_command(cmd);
+            }
+            SharedState::sync_input_mode_compartment(&self.state);
+        } else {
+            if is_open {
+                let mut state = self.state.lock().unwrap();
+                let mode = target_mode.unwrap_or(InputMode::Hiragana);
+                state.ime_state.set_input_mode(mode);
+            }
+            if let Err(error) = SharedState::set_keyboard_open(&self.state, is_open) {
+                log(&format!(
+                    "[SamoyedIME] Could not set keyboard open state: {:?}",
+                    error
+                ));
+                let mut state = self.state.lock().unwrap();
+                state.is_open = is_open;
+            }
+        }
+
+        self.update();
+    }
+
+    /// トレイメニューの選択項目を実行する。
+    /// 
+    /// 引数:
+    /// * `command_id`: 選択されたメニューID
+    fn execute_menu_command(&self, command_id: u32) {
+        if command_id == MENU_ID_SETTINGS {
+            launch_settings();
+            return;
+        }
+
+        if command_id == MENU_ID_IME_OFF {
+            self.request_open_or_mode_change(false, None, None);
+            return;
+        }
+
+        let Some(target_mode) = menu_id_to_input_mode(command_id) else {
+            return;
+        };
+
+        let is_open = self.state.lock().unwrap().is_open;
+        if is_open {
+            self.request_open_or_mode_change(
+                true,
+                None,
+                Some(ModeCommand::SetInputMode(target_mode)),
+            );
+        } else {
+            self.request_open_or_mode_change(true, Some(target_mode), None);
         }
     }
 }
@@ -83,10 +288,15 @@ impl ITfLangBarItem_Impl for SamoyedLangBarItem_Impl {
     /// * `Err(E_POINTER)`: pinfo が NULL の場合
     fn GetInfo(&self, pinfo: *mut TF_LANGBARITEMINFO) -> WinResult<()> {
         log("[SamoyedIME] LangBarItem::GetInfo called");
+        if pinfo.is_null() {
+            return Err(E_POINTER.into());
+        }
+
         unsafe {
             (*pinfo).clsidService = CLSID_SAMOYED_IME; // TextService の CLSID
             (*pinfo).guidItem = self.guid;
-            (*pinfo).dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+            (*pinfo).dwStyle =
+                TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY | TF_LBI_STYLE_TEXTCOLORICON;
             (*pinfo).ulSort = 0;
 
             let state = self.state.lock().unwrap();
@@ -141,74 +351,93 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_POINTER)`: _pt が NULL の場合
-    fn OnClick(&self, _click: TfLBIClick, _pt: &POINT, _prcarea: *const RECT) -> WinResult<()> {
-        let thread_mgr = {
-            let mut state = self.state.lock().unwrap();
-            if !state.is_open {
-                return Ok(());
+    fn OnClick(&self, click: TfLBIClick, pt: &POINT, _prcarea: *const RECT) -> WinResult<()> {
+        if click == TF_LBI_CLK_RIGHT {
+            let (mode, is_open) = {
+                let state = self.state.lock().unwrap();
+                (state.ime_state.get_input_mode(), state.is_open)
+            };
+            if let Some(command_id) = show_fallback_popup_menu(*pt, mode, is_open) {
+                self.execute_menu_command(command_id);
             }
-            state
-                .ime_state
-                .apply_mode_command(ime_core::ModeCommand::SwitchKanaType);
-            state.thread_mgr.clone()
-        };
-
-        self.update();
-
-        let Some(thread_mgr) = thread_mgr else {
-            log("[SamoyedIME] LangBarItem::OnClick has no thread manager");
             return Ok(());
-        };
+        }
 
-        match unsafe { thread_mgr.GetFocus() } {
-            Ok(document_mgr) => match unsafe { document_mgr.GetTop() } {
-                Ok(context) => {
-                    if let Err(error) = SharedState::request_edit_session(
-                        self.state.clone(),
-                        &context,
-                        EditAction::ShowModeIndicator,
-                    ) {
-                        log(&format!(
-                            "[SamoyedIME] Could not request mode indicator edit session: {:?}",
-                            error
-                        ));
-                    }
-                }
-                Err(error) => {
-                    log(&format!(
-                        "[SamoyedIME] Could not get focused TSF context: {:?}",
-                        error
-                    ));
-                }
-            },
-            Err(error) => {
-                log(&format!(
-                    "[SamoyedIME] Could not get focused TSF document: {:?}",
-                    error
-                ));
-            }
-        };
+        if click != TF_LBI_CLK_LEFT {
+            return Ok(());
+        }
+
+        let is_open = self.state.lock().unwrap().is_open;
+        if is_open {
+            self.request_open_or_mode_change(true, None, Some(ModeCommand::SwitchKanaType));
+        } else {
+            self.request_open_or_mode_change(true, Some(InputMode::Hiragana), None);
+        }
 
         Ok(())
     }
 
     /// LangBarItem のメニューが初期化されたときの処理。
     ///
-    /// _pmenu: メニューのポインタ
+    /// pmenu: メニューのポインタ
     ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
-    fn InitMenu(&self, _pmenu: Ref<'_, ITfMenu>) -> WinResult<()> {
+    fn InitMenu(&self, pmenu: Ref<'_, ITfMenu>) -> WinResult<()> {
+        log("[SamoyedIME] LangBarItem::InitMenu called");
+        let Some(menu) = pmenu.as_ref() else {
+            return Ok(());
+        };
+
+        let (mode, is_open) = {
+            let state = self.state.lock().unwrap();
+            (state.ime_state.get_input_mode(), state.is_open)
+        };
+
+        for item in tray_menu_items(mode, is_open) {
+            match item {
+                TrayMenuItem::Command { id, label, checked } => {
+                    let flags = if checked { TF_LBMENUF_RADIOCHECKED } else { 0 };
+                    let text: Vec<u16> = label.encode_utf16().collect();
+                    unsafe {
+                        menu.AddMenuItem(
+                            id,
+                            flags,
+                            HBITMAP::default(),
+                            HBITMAP::default(),
+                            &text,
+                            std::ptr::null_mut(),
+                        )?;
+                    }
+                }
+                TrayMenuItem::Separator => unsafe {
+                    menu.AddMenuItem(
+                        0,
+                        TF_LBMENUF_SEPARATOR,
+                        HBITMAP::default(),
+                        HBITMAP::default(),
+                        &[],
+                        std::ptr::null_mut(),
+                    )?;
+                },
+            }
+        }
+
         Ok(())
     }
 
     /// LangBarItem のメニューが選択されたときの処理。
     ///
-    /// _wid: メニューID。
+    /// wid: メニューID。
     ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
-    fn OnMenuSelect(&self, _wid: u32) -> WinResult<()> {
+    fn OnMenuSelect(&self, wid: u32) -> WinResult<()> {
+        log(&format!(
+            "[SamoyedIME] LangBarItem::OnMenuSelect called: wid={}",
+            wid
+        ));
+        self.execute_menu_command(wid);
         Ok(())
     }
 
@@ -259,6 +488,9 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
         punk: Ref<'_, windows::core::IUnknown>,
     ) -> WinResult<u32> {
         log("[SamoyedIME] LangBarItem::AdviseSink called");
+        if riid.is_null() {
+            return Err(E_POINTER.into());
+        }
 
         let riid = unsafe { *riid };
         if riid != ITfLangBarItemSink::IID {
@@ -276,9 +508,14 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
             .cast::<ITfLangBarItemSink>()?;
 
         let mut state = self.state.lock().unwrap();
-        state.lang_bar_item_sink = Some(sink);
+        let mut cookie = state.next_lang_bar_sink_cookie;
+        if cookie == 0 {
+            cookie = 1;
+        }
+        state.next_lang_bar_sink_cookie = cookie.wrapping_add(1).max(1);
+        state.lang_bar_item_sinks.push((cookie, sink));
 
-        Ok(1)
+        Ok(cookie)
     }
 
     /// Sink を削除する。
@@ -287,10 +524,153 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
     ///
     /// 戻り値:
     /// * `Ok(())`: 成功した場合
-    fn UnadviseSink(&self, _dwcookie: u32) -> WinResult<()> {
+    fn UnadviseSink(&self, dwcookie: u32) -> WinResult<()> {
         let mut state = self.state.lock().unwrap();
-        state.lang_bar_item_sink = None;
+        state
+            .lang_bar_item_sinks
+            .retain(|(cookie, _)| *cookie != dwcookie);
         Ok(())
+    }
+}
+
+/// ホストがInitMenuではなくOnClick(TF_LBI_CLK_RIGHT)を呼んだ場合のポップアップメニューを表示する。
+/// 
+/// 引数:
+/// * `pt`: メニューを表示する位置（スクリーン座標）
+/// * `mode`: 現在の入力モード
+/// * `is_open`: IMEがONかどうか
+/// 
+/// 戻り値:
+/// * `Option<u32>`: 選択されたメニューID（キャンセルされた場合は None）
+fn show_fallback_popup_menu(pt: POINT, mode: InputMode, is_open: bool) -> Option<u32> {
+    let mut anchor = pt;
+    if anchor.x == 0 && anchor.y == 0 {
+        let _ = unsafe { GetCursorPos(&mut anchor) };
+    }
+
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let mut checked_id = None;
+    for item in tray_menu_items(mode, is_open) {
+        match item {
+            TrayMenuItem::Command { id, label, checked } => {
+                let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
+                if checked {
+                    checked_id = Some(id);
+                }
+            }
+            TrayMenuItem::Separator => {
+                let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+            }
+        }
+    }
+
+    if let Some(id) = checked_id {
+        let _ = unsafe {
+            CheckMenuRadioItem(
+                menu,
+                MENU_ID_HIRAGANA,
+                MENU_ID_IME_OFF,
+                id,
+                MF_BYCOMMAND.0,
+            )
+        };
+    }
+
+    let owner = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+
+    let selected = match owner {
+        Ok(hwnd) => {
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+                let result = TrackPopupMenuEx(
+                    menu,
+                    (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+                    anchor.x,
+                    anchor.y,
+                    hwnd,
+                    None,
+                );
+                let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+                let _ = DestroyWindow(hwnd);
+                result.0
+            }
+        }
+        Err(_) => 0,
+    };
+
+    let _ = unsafe { DestroyMenu(menu) };
+    if selected > 0 {
+        Some(selected as u32)
+    } else {
+        None
+    }
+}
+
+/// 設定画面を起動する。
+fn launch_settings() {
+    let dll_path = match crate::get_dll_path() {
+        Ok(path) => path,
+        Err(error) => {
+            log(&format!(
+                "[SamoyedIME] Could not locate settings app from IME module: {:?}",
+                error
+            ));
+            return;
+        }
+    };
+
+    let dll_path = OsString::from_wide(&dll_path[..dll_path.len().saturating_sub(1)]);
+    let dll_path = PathBuf::from(dll_path);
+
+    let candidate_names = ["samoyed-ime-settings.exe", "samoyed-ime-installer.exe"];
+    let settings_path = candidate_names
+        .iter()
+        .map(|name| dll_path.with_file_name(name))
+        .find(|path| path.is_file());
+
+    let Some(settings_path) = settings_path else {
+        log("[SamoyedIME] Settings executable was not found next to ime_tsf.dll");
+        return;
+    };
+
+    let settings_wide: Vec<u16> = settings_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(settings_wide.as_ptr()),
+            w!("--settings"),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if result.0 as isize <= 32 {
+        log(&format!(
+            "[SamoyedIME] Could not launch settings app (ShellExecuteW={})",
+            result.0 as isize
+        ));
     }
 }
 
@@ -429,6 +809,7 @@ fn create_text_icon(text: &str) -> HICON {
 
         let _ = SelectObject(hdc_mem, old_font);
         let _ = SelectObject(hdc_mem, old_bmp);
+        let _ = GdiFlush();
 
         // Pre-multiplied ARGB: ClearTypeのアンチエイリアスを正確にアルファへ変換
         if !bits.is_null() {
@@ -543,5 +924,51 @@ mod tests {
             mode_to_info(InputMode::HalfWidthAlphanumeric, false),
             ("A", "IMEオフ")
         );
+    }
+
+    #[test]
+    fn test_tray_menu_items_marks_active_mode_when_open() {
+        let items = tray_menu_items(InputMode::FullWidthKatakana, true);
+        let checked_ids: Vec<u32> = items
+            .iter()
+            .filter_map(|item| match item {
+                TrayMenuItem::Command {
+                    id,
+                    checked: true,
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(checked_ids, vec![MENU_ID_FULL_KATAKANA]);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            TrayMenuItem::Command {
+                id,
+                label: "設定...",
+                ..
+            } if *id == MENU_ID_SETTINGS
+        )));
+    }
+
+    #[test]
+    fn test_tray_menu_items_marks_ime_off_when_closed() {
+        let items = tray_menu_items(InputMode::Hiragana, false);
+        let checked_ids: Vec<u32> = items
+            .iter()
+            .filter_map(|item| match item {
+                TrayMenuItem::Command {
+                    id,
+                    checked: true,
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(checked_ids, vec![MENU_ID_IME_OFF]);
+        assert_eq!(menu_id_to_input_mode(MENU_ID_HIRAGANA), Some(InputMode::Hiragana));
+        assert_eq!(menu_id_to_input_mode(MENU_ID_SETTINGS), None);
     }
 }

@@ -136,6 +136,7 @@ Write-SamoyedProgress 80 REMOVING_FILES
 
 foreach ($ownedFile in @(
     (Join-Path $installRoot "ime_tsf.dll"),
+    (Join-Path $installRoot "samoyed-ime-settings.exe"),
     (Join-Path $installRoot "samoyed-ime.ico"),
     (Join-Path $installRoot "samoyed-ime.png"),
     (Join-Path $installRoot "user_tsf.psm1"),

@@ -1,5 +1,6 @@
 param(
-    [string]$DllPath
+    [string]$DllPath,
+    [string]$SettingsAppPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,6 +66,30 @@ if (-not $DllPath) {
 }
 
 $DllPath = (Resolve-Path -LiteralPath $DllPath -ErrorAction Stop).Path
+if (-not $SettingsAppPath) {
+    $SettingsAppPath = Join-Path $repositoryRoot "target\release\samoyed-ime-installer.exe"
+    if (-not (Test-Path -LiteralPath $SettingsAppPath -PathType Leaf)) {
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            throw "Settings app executable was not found and cargo is unavailable. Build with cargo or pass -SettingsAppPath."
+        }
+
+        Write-SamoyedProgress 20 BUILDING
+        Push-Location $repositoryRoot
+        try {
+            & cargo build --release -p ime_installer --bin samoyed-ime-installer
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release -p ime_installer --bin samoyed-ime-installer failed with exit code $LASTEXITCODE."
+            }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+}
+if (-not (Test-Path -LiteralPath $SettingsAppPath -PathType Leaf)) {
+    throw "Settings app executable was not found: $SettingsAppPath"
+}
+$SettingsAppPath = (Resolve-Path -LiteralPath $SettingsAppPath -ErrorAction Stop).Path
 $iconSource = Join-Path $PSScriptRoot "samoyed-ime.ico"
 $logoSource = Join-Path $PSScriptRoot "samoyed-ime.png"
 $moduleSource = Join-Path $PSScriptRoot "user_tsf.psm1"
@@ -111,6 +136,7 @@ if ($installRootExisted) {
 
 $installRoot = [IO.Path]::GetFullPath($installRoot)
 $installedDll = Join-Path $installRoot "ime_tsf.dll"
+$installedSettingsApp = Join-Path $installRoot "samoyed-ime-settings.exe"
 $installedIcon = Join-Path $installRoot "samoyed-ime.ico"
 $installedLogo = Join-Path $installRoot "samoyed-ime.png"
 $installedModule = Join-Path $installRoot "user_tsf.psm1"
@@ -122,6 +148,7 @@ try {
     Write-SamoyedProgress 35 COPYING
     New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
     Copy-Item -LiteralPath $DllPath -Destination $installedDll -Force
+    Copy-Item -LiteralPath $SettingsAppPath -Destination $installedSettingsApp -Force
     Copy-Item -LiteralPath $iconSource -Destination $installedIcon -Force
     Copy-Item -LiteralPath $logoSource -Destination $installedLogo -Force
     Copy-Item -LiteralPath $moduleSource -Destination $installedModule -Force
@@ -215,7 +242,7 @@ catch {
     }
 
     if (-not $rollbackFailed) {
-        foreach ($ownedFile in @($installedDll, $installedIcon, $installedLogo, $installedModule, $installedUninstaller, $installMarker)) {
+        foreach ($ownedFile in @($installedDll, $installedSettingsApp, $installedIcon, $installedLogo, $installedModule, $installedUninstaller, $installMarker)) {
             if (Test-Path -LiteralPath $ownedFile -PathType Leaf) {
                 try {
                     Remove-Item -LiteralPath $ownedFile -Force

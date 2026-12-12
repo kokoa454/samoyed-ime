@@ -39,6 +39,7 @@ use windows::core::{PCWSTR, Result as WinResult, w};
 
 const INSTALL_BUTTON_ID: usize = 1001;
 const UNINSTALL_BUTTON_ID: usize = 1002;
+const SETTINGS_CLOSE_BUTTON_ID: usize = 2001;
 const OPERATION_COMPLETE: u32 = WM_APP + 1;
 const OPERATION_PROGRESS: u32 = WM_APP + 2;
 const PROGRESS_TIMER_ID: usize = 1;
@@ -46,6 +47,8 @@ const PROGRESS_TIMER_INTERVAL_MS: u32 = 16;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WINDOW_WIDTH: i32 = 780;
 const WINDOW_HEIGHT: i32 = 530;
+const SETTINGS_WINDOW_WIDTH: i32 = 720;
+const SETTINGS_WINDOW_HEIGHT: i32 = 520;
 
 #[repr(C)]
 /// GDI+ の初期化情報を表す構造体
@@ -289,8 +292,21 @@ impl AppState {
     }
 }
 
+struct SettingsState {
+    logo: BrandImage,
+    close_button: HWND,
+    installed: bool,
+}
+
 /// メイン関数
 fn main() {
+    if std::env::args().any(|argument| argument == "--settings") {
+        if let Err(error) = run_settings() {
+            show_message_box(None, &error.to_string(), "Samoyed IME 設定");
+        }
+        return;
+    }
+
     if !unsafe { IsUserAnAdmin().as_bool() } {
         if let Err(error) = relaunch_elevated() {
             show_message_box(None, &error, "Samoyed IME");
@@ -303,6 +319,314 @@ fn main() {
     }
 }
 
+/// 設定画面を表示する。
+/// 
+/// 戻り値:
+/// * `WinResult<()>`: 成功した場合は Ok(()), 失敗した場合は Err(error)
+fn run_settings() -> WinResult<()> {
+    let instance = HINSTANCE(unsafe { GetModuleHandleW(None)? }.0);
+    let class_name = w!("SamoyedImeSettingsWindow");
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW)? };
+    let logo = load_app_logo()?;
+    let icon = load_app_icon()?;
+    let window_class = WNDCLASSW {
+        hInstance: instance,
+        hIcon: icon,
+        hCursor: cursor,
+        hbrBackground: unsafe { GetSysColorBrush(COLOR_WINDOW) },
+        lpfnWndProc: Some(settings_window_proc),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+
+    if unsafe { RegisterClassW(&window_class) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+
+    let installed = machine_install_root()
+        .map(|root| root.join(".samoyed-ime-install.json").is_file())
+        .unwrap_or(false);
+    let mut state = Box::new(SettingsState {
+        logo,
+        close_button: HWND::default(),
+        installed,
+    });
+    let state_pointer = (&mut *state) as *mut SettingsState;
+    let window = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!("Samoyed IME 設定"),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            SETTINGS_WINDOW_WIDTH,
+            SETTINGS_WINDOW_HEIGHT,
+            None,
+            None,
+            Some(instance),
+            Some(state_pointer.cast::<c_void>()),
+        )?
+    };
+
+    unsafe {
+        let _ = SendMessageW(
+            window,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+        let _ = SendMessageW(
+            window,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+    }
+
+    state.close_button = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("BUTTON"),
+            w!("閉じる"),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            SETTINGS_WINDOW_WIDTH - 166,
+            SETTINGS_WINDOW_HEIGHT - 96,
+            120,
+            40,
+            Some(window),
+            Some(HMENU(SETTINGS_CLOSE_BUTTON_ID as *mut c_void)),
+            Some(instance),
+            None,
+        )?
+    };
+
+    let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+    loop {
+        let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
+        if result.0 == -1 {
+            return Err(windows::core::Error::from_thread());
+        }
+        if result.0 == 0 {
+            break;
+        }
+        if unsafe { IsDialogMessageW(window, &message).as_bool() } {
+            continue;
+        }
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    Ok(())
+}
+
+/// 設定画面のウィンドウプロシージャ
+/// 
+/// 引数:
+/// * `window`: ウィンドウのハンドル
+/// * `message`: メッセージ
+/// * `wparam`: パラメータ
+/// * `lparam`: パラメータ
+/// 
+/// 戻り値:
+/// * `LRESULT`: メッセージ処理結果
+unsafe extern "system" fn settings_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_NCCREATE {
+        let create = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
+        unsafe {
+            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+        }
+        return LRESULT(1);
+    }
+
+    let state_pointer = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) as *mut SettingsState };
+    let state = unsafe { state_pointer.as_mut() };
+
+    match message {
+        WM_COMMAND => {
+            let command_id = wparam.0 & 0xFFFF;
+            if command_id == SETTINGS_CLOSE_BUTTON_ID {
+                unsafe {
+                    let _ = DestroyWindow(window);
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        WM_PAINT => {
+            if let Some(state) = state {
+                paint_settings_window(window, state);
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(window, message, wparam, lparam) }
+            }
+        }
+        WM_DRAWITEM => {
+            let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+            draw_settings_close_button(item);
+            LRESULT(1)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+/// 設定画面を描画する。
+/// 
+/// 引数:
+/// * `window`: ウィンドウのハンドル
+/// * `state`: 設定画面の状態 
+fn paint_settings_window(window: HWND, state: &SettingsState) {
+    let mut paint = PAINTSTRUCT::default();
+    let hdc = unsafe { BeginPaint(window, &mut paint) };
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(window, &mut client) };
+
+    fill_rect(hdc, client, rgb(247, 247, 244));
+    fill_rect(
+        hdc,
+        RECT {
+            left: 0,
+            top: 0,
+            right: client.right,
+            bottom: 112,
+        },
+        rgb(255, 255, 255),
+    );
+    fill_rect(
+        hdc,
+        RECT {
+            left: 0,
+            top: 111,
+            right: client.right,
+            bottom: 112,
+        },
+        rgb(226, 228, 230),
+    );
+    fill_rect(
+        hdc,
+        RECT {
+            left: 28,
+            top: 108,
+            right: 64,
+            bottom: 111,
+        },
+        rgb(48, 116, 204),
+    );
+
+    let _ = state.logo.draw(hdc, 28, 20, 70, 70);
+    draw_text(
+        hdc,
+        "Samoyed IME 設定",
+        RECT {
+            left: 114,
+            top: 26,
+            right: client.right - 28,
+            bottom: 60,
+        },
+        rgb(34, 41, 52),
+        24,
+        FW_BOLD.0 as i32,
+        single_line_text(),
+    );
+    draw_text(
+        hdc,
+        if state.installed {
+            "バージョン 0.1.0  ・  このPCにインストール済み"
+        } else {
+            "バージョン 0.1.0  ・  開発環境モード"
+        },
+        RECT {
+            left: 116,
+            top: 64,
+            right: client.right - 28,
+            bottom: 88,
+        },
+        rgb(111, 117, 124),
+        12,
+        400,
+        single_line_text(),
+    );
+
+    let margin = 28;
+    let gap = 16;
+    let card_width = (client.right - margin * 2 - gap) / 2;
+    let left_card = RECT {
+        left: margin,
+        top: 132,
+        right: margin + card_width,
+        bottom: client.bottom - 78,
+    };
+    let right_card = RECT {
+        left: left_card.right + gap,
+        top: left_card.top,
+        right: client.right - margin,
+        bottom: left_card.bottom,
+    };
+
+    draw_action_card(
+        hdc,
+        left_card,
+        "入力モード",
+        "タスクバーの「あ / A」アイコンから\n文字種を切り替えられます。\n\n・ひらがな (あ)\n・全角カタカナ (ア)\n・半角カタカナ (ｱ)\n・全角英数 (Ａ)\n・半角英数 (_A)\n・IMEオフ (A)",
+        rgb(48, 116, 204),
+    );
+    draw_action_card(
+        hdc,
+        right_card,
+        "ショートカットキー",
+        "・半角/全角 : IME オン / オフ\n・Space : 漢字変換 / 次候補\n・↑ / ↓ : 変換候補を選択\n・← / → : 文節を移動\n・Shift + ← / → : 文節長を変更\n・F6 〜 F10 : 文字種を変換\n・無変換 : かな種別を切り替え\n・Esc : 変換をキャンセル",
+        rgb(48, 135, 101),
+    );
+
+    unsafe {
+        let _ = EndPaint(window, &paint);
+    }
+}
+
+/// 設定画面の閉じるボタンを描画する。
+/// 
+/// 引数:
+/// * `item`: 描画するアイテムの情報
+fn draw_settings_close_button(item: &DRAWITEMSTRUCT) {
+    let pressed = item.itemState.0 & ODS_SELECTED.0 != 0;
+    let hovered = item.itemState.0 & ODS_HOTLIGHT.0 != 0;
+    let background = if pressed {
+        rgb(35, 91, 166)
+    } else if hovered {
+        rgb(58, 124, 208)
+    } else {
+        rgb(48, 116, 204)
+    };
+    fill_round_rect(item.hDC, item.rcItem, background, background, 6);
+    draw_text(
+        item.hDC,
+        "閉じる",
+        item.rcItem,
+        rgb(255, 255, 255),
+        13,
+        FW_BOLD.0 as i32,
+        centered_text(),
+    );
+}
+
+/// 管理者権限で再起動する。
+/// 
+/// 戻り値:
+/// * `Result<(), String>`: 成功した場合は Ok(()), 失敗した場合は Err(error)
 fn relaunch_elevated() -> Result<(), String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("インストーラーの場所を取得できません: {error}"))?;
@@ -846,9 +1170,10 @@ fn start_operation(window: HWND, state: &mut AppState, operation: Operation) {
 /// インストールの実行を表す構造体
 #[derive(Debug, Clone)]
 struct Invocation {
-    script: PathBuf,             // 実行する PowerShell スクリプトのパス
-    dll: Option<PathBuf>,        // バンドルされた DLL のパス (存在する場合)
-    tsf_module: Option<PathBuf>, // 現在の TSF 登録ヘルパー (必要な場合)
+    script: PathBuf,               // 実行する PowerShell スクリプトのパス
+    dll: Option<PathBuf>,          // バンドルされた DLL のパス (存在する場合)
+    settings_app: Option<PathBuf>, // 設定画面用実行ファイルのパス (存在する場合)
+    tsf_module: Option<PathBuf>,   // 現在の TSF 登録ヘルパー (必要な場合)
 }
 
 /// 操作に応じた Invocation を取得する。
@@ -870,6 +1195,7 @@ fn operation_invocation(operation: Operation) -> Result<Invocation, String> {
             Ok(Invocation {
                 script,
                 dll: None,
+                settings_app: None,
                 tsf_module: Some(tsf_module),
             })
         }
@@ -964,9 +1290,21 @@ fn discover_install_assets() -> Result<Invocation, String> {
         } else {
             None
         };
+        let settings_app = [
+            executable_dir.join("samoyed-ime-settings.exe"),
+            executable_dir.join("samoyed-ime-installer.exe"),
+            repository_root
+                .join("target")
+                .join("release")
+                .join("samoyed-ime-installer.exe"),
+        ]
+        .into_iter()
+        .find(|path| path.is_file());
+
         return Ok(Invocation {
             script,
             dll,
+            settings_app,
             tsf_module: None,
         });
     }
@@ -977,6 +1315,10 @@ fn discover_install_assets() -> Result<Invocation, String> {
     )
 }
 
+/// アプリケーションのアイコンを読み込む。
+/// 
+/// 戻り値:
+/// * `WinResult<HICON>`: 成功した場合は Ok(HICON), 失敗した場合は Err(error)
 fn load_app_icon() -> WinResult<HICON> {
     let icon_path = app_asset_path("samoyed-ime.ico")?;
     let icon_path: Vec<u16> = icon_path
@@ -1080,6 +1422,9 @@ fn run_powershell(
                 .env("SAMOYED_GUI_PROGRESS", "1");
             if let Some(dll) = invocation.dll {
                 command.arg("-DllPath").arg(dll);
+            }
+            if let Some(settings_app) = invocation.settings_app {
+                command.arg("-SettingsAppPath").arg(settings_app);
             }
             if let Some(tsf_module) = invocation.tsf_module {
                 command.arg("-TsfModulePath").arg(tsf_module);
@@ -1650,7 +1995,7 @@ fn draw_action_card(hdc: HDC, card: RECT, title: &str, description: &str, accent
             left: card.left + 24,
             top: card.top + 69,
             right: card.right - 20,
-            bottom: card.top + 119,
+            bottom: card.bottom - 16,
         },
         rgb(105, 111, 116),
         13,

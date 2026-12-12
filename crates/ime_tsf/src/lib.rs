@@ -31,7 +31,9 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROPERTY,
-    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, ITfCategoryMgr,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, ITfCategoryMgr,
     ITfInputProcessorProfiles,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Result as WinResult};
@@ -293,33 +295,28 @@ pub unsafe extern "system" fn DllRegisterServer() -> HRESULT {
             }
         };
 
-    if let Err(e) = unsafe {
-        category_mgr.RegisterCategory(
-            &CLSID_SAMOYED_IME,
-            &GUID_TFCAT_TIP_KEYBOARD,
-            &CLSID_SAMOYED_IME,
-        )
-    } {
-        log(&format!(
-            "[SamoyedIME] RegisterCategory TIP_KEYBOARD failed: {:?}",
-            e
-        ));
-        return E_FAIL;
-    }
+    let tip_categories = [
+        ("TIP_KEYBOARD", &GUID_TFCAT_TIP_KEYBOARD),
+        (
+            "TIPCAP_INPUTMODECOMPARTMENT",
+            &GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+        ),
+        ("TIPCAP_SYSTRAYSUPPORT", &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT),
+        ("TIPCAP_IMMERSIVESUPPORT", &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT),
+        ("TIPCAP_UIELEMENTENABLED", &GUID_TFCAT_TIPCAP_UIELEMENTENABLED),
+        ("DISPLAYATTRIBUTEPROVIDER", &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER),
+    ];
 
-    // Display Attribute Provider の登録
-    if let Err(e) = unsafe {
-        category_mgr.RegisterCategory(
-            &CLSID_SAMOYED_IME,
-            &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-            &CLSID_SAMOYED_IME,
-        )
-    } {
-        log(&format!(
-            "[SamoyedIME] RegisterCategory DISPLAYATTRIBUTEPROVIDER failed: {:?}",
-            e
-        ));
-        return E_FAIL;
+    for (name, category) in &tip_categories {
+        if let Err(e) = unsafe {
+            category_mgr.RegisterCategory(&CLSID_SAMOYED_IME, *category, &CLSID_SAMOYED_IME)
+        } {
+            log(&format!(
+                "[SamoyedIME] RegisterCategory {} failed: {:?}",
+                name, e
+            ));
+            return E_FAIL;
+        }
     }
 
     // 各属性 GUID の登録
@@ -379,21 +376,19 @@ pub unsafe extern "system" fn DllUnregisterServer() -> HRESULT {
             };
         }
 
-        let _ = unsafe {
-            category_mgr.UnregisterCategory(
-                &CLSID_SAMOYED_IME,
-                &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                &CLSID_SAMOYED_IME,
-            )
-        };
-
-        let _ = unsafe {
-            category_mgr.UnregisterCategory(
-                &CLSID_SAMOYED_IME,
-                &GUID_TFCAT_TIP_KEYBOARD,
-                &CLSID_SAMOYED_IME,
-            )
-        };
+        let tip_categories = [
+            &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+            &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+            &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+            &GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+            &GUID_TFCAT_TIP_KEYBOARD,
+        ];
+        for category in &tip_categories {
+            let _ = unsafe {
+                category_mgr.UnregisterCategory(&CLSID_SAMOYED_IME, *category, &CLSID_SAMOYED_IME)
+            };
+        }
     }
 
     if let Ok(profiles) = unsafe {

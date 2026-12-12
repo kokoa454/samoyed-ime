@@ -2,15 +2,18 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-use ime_core::ImeState;
+use ime_core::{ImeState, InputMode};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement,
-    ITfCompartmentMgr, ITfComposition, ITfContext, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink,
-    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement, ITfCompartmentMgr, ITfComposition,
+    ITfContext, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink, ITfKeystrokeMgr,
+    ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_CONVERSIONMODE_ALPHANUMERIC,
+    TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_KATAKANA, TF_CONVERSIONMODE_NATIVE,
+    TF_CONVERSIONMODE_ROMAN, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
 use windows::core::{GUID, Interface, Ref, Result as WinResult, implement};
 
@@ -82,7 +85,8 @@ impl TextService {
                 composition: None,
                 eaten_keys: HashSet::new(),
                 is_open: true,
-                lang_bar_item_sink: None,
+                lang_bar_item_sinks: Vec::new(),
+                next_lang_bar_sink_cookie: 1,
                 candidate_ui: None,
                 candidate_ui_state: None,
                 candidate_ui_id: None,
@@ -260,7 +264,8 @@ pub struct SharedState {
     pub composition: Option<ITfComposition>, // 変換中のコンポジション
     pub eaten_keys: HashSet<u16>, // 入力済みのキー
     pub is_open: bool,          // キーボードが開いているかどうか
-    pub lang_bar_item_sink: Option<ITfLangBarItemSink>, // LangBarItem
+    pub lang_bar_item_sinks: Vec<(u32, ITfLangBarItemSink)>, // LangBarItemのSink一覧
+    pub next_lang_bar_sink_cookie: u32, // 次のSink Cookie
     pub candidate_ui: Option<ITfCandidateListUIElement>, // 候補一覧UI
     pub candidate_ui_state: Option<Arc<Mutex<CandidateUiState>>>, // 候補一覧データ
     pub candidate_ui_id: Option<u32>, // TSF UI element ID
@@ -303,10 +308,78 @@ impl SharedState {
         }
 
         // TSF側の更新が成功したときだけローカル状態を合わせる
-        let mut state = state.lock().unwrap();
-        state.is_open = is_open;
+        {
+            let mut state = state.lock().unwrap();
+            state.is_open = is_open;
+        }
+
+        Self::sync_input_mode_compartment(state);
 
         Ok(())
+    }
+
+    /// 現在の入力モードをTSFの入力モードコンパートメントへ反映する。
+    /// 
+    /// 引数:
+    /// * `state`: TextServiceの共有状態
+    pub(crate) fn sync_input_mode_compartment(state: &Arc<Mutex<Self>>) {
+        let (thread_mgr, client_id, mode, is_open) = {
+            let state = state.lock().unwrap();
+            let (Some(thread_mgr), Some(client_id)) = (state.thread_mgr.clone(), state.client_id)
+            else {
+                return;
+            };
+            (
+                thread_mgr,
+                client_id,
+                state.ime_state.get_input_mode(),
+                state.is_open,
+            )
+        };
+
+        let conversion_mode: i32 = if !is_open {
+            TF_CONVERSIONMODE_ALPHANUMERIC as i32
+        } else {
+            match mode {
+                InputMode::Hiragana => {
+                    (TF_CONVERSIONMODE_NATIVE
+                        | TF_CONVERSIONMODE_FULLSHAPE
+                        | TF_CONVERSIONMODE_ROMAN) as i32
+                }
+                InputMode::FullWidthKatakana => (TF_CONVERSIONMODE_NATIVE
+                    | TF_CONVERSIONMODE_KATAKANA
+                    | TF_CONVERSIONMODE_FULLSHAPE
+                    | TF_CONVERSIONMODE_ROMAN)
+                    as i32,
+                InputMode::HalfWidthKatakana => {
+                    (TF_CONVERSIONMODE_NATIVE
+                        | TF_CONVERSIONMODE_KATAKANA
+                        | TF_CONVERSIONMODE_ROMAN) as i32
+                }
+                InputMode::FullWidthAlphanumeric => {
+                    (TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN) as i32
+                }
+                InputMode::HalfWidthAlphanumeric => {
+                    (TF_CONVERSIONMODE_ALPHANUMERIC | TF_CONVERSIONMODE_ROMAN) as i32
+                }
+            }
+        };
+
+        let Ok(compartment_mgr) = thread_mgr.cast::<ITfCompartmentMgr>() else {
+            return;
+        };
+        let Ok(compartment) =
+            (unsafe { compartment_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) })
+        else {
+            return;
+        };
+        let value = VARIANT::from(conversion_mode);
+        if let Err(e) = unsafe { compartment.SetValue(client_id, &value) } {
+            log(&format!(
+                "[SamoyedIME] SetValue INPUTMODE_CONVERSION failed: {:?}",
+                e
+            ));
+        }
     }
 
     /// EditSessionを要求する。
@@ -361,13 +434,21 @@ impl SharedState {
     /// 引数:
     /// * `state`: TextServiceの共有状態
     pub(crate) fn notify_lang_bar_update(state: &Arc<Mutex<Self>>) {
-        let state = state.lock().unwrap();
-        if let Some(sink) = state.lang_bar_item_sink.as_ref() {
-            const TF_LBI_ICON: u32 = 2;
-            const TF_LBI_TEXT: u32 = 4;
-            const TF_LBI_TOOLTIP: u32 = 8;
-            const TF_LBI_STATUS: u32 = 1;
+        let sinks: Vec<ITfLangBarItemSink> = {
+            let state = state.lock().unwrap();
+            state
+                .lang_bar_item_sinks
+                .iter()
+                .map(|(_, sink)| sink.clone())
+                .collect()
+        };
 
+        const TF_LBI_STATUS: u32 = 1;
+        const TF_LBI_ICON: u32 = 2;
+        const TF_LBI_TEXT: u32 = 4;
+        const TF_LBI_TOOLTIP: u32 = 8;
+
+        for sink in sinks {
             if let Err(e) =
                 unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON | TF_LBI_TEXT | TF_LBI_TOOLTIP) }
             {
