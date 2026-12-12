@@ -1,447 +1,251 @@
+param(
+    [string]$DllPath
+)
+
 $ErrorActionPreference = "Stop"
 
-# ============================================================
-# 設定
-# ============================================================
+function Write-SamoyedProgress {
+    param(
+        [int]$Percent,
+        [string]$Phase
+    )
+
+    if ($env:SAMOYED_GUI_PROGRESS -ne "1") {
+        return
+    }
+
+    $bytes = [Text.Encoding]::ASCII.GetBytes("SAMOYED_PROGRESS|$Percent|$Phase`n")
+    $stream = [Console]::OpenStandardOutput()
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+}
 
 $clsid = "{cedc333b-8783-4e6e-9bf5-45310d7bffae}"
 $profileGuid = "{d75a0971-4669-49ea-8ffe-42dc31386891}"
-
-# 日本語
 $langId = 0x0411
 
+if (-not [Environment]::Is64BitProcess) {
+    throw "Run this installer from 64-bit PowerShell."
+}
 
-# ============================================================
-# TSF / input.dll
-# ============================================================
+if (-not $env:ProgramFiles) {
+    throw "ProgramFiles is not available."
+}
 
-Add-Type -TypeDefinition @"
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Samoyed IME must be installed with administrator privileges. Start the GUI installer and accept the UAC prompt."
+}
 
-public static class SamoyedUserInstall
-{
-    // ========================================================
-    // COM
-    // ========================================================
+Write-SamoyedProgress 5 PREPARING
 
-    [DllImport(
-        "ole32.dll",
-        CallingConvention = CallingConvention.StdCall
-    )]
-    private static extern int CoInitializeEx(
-        IntPtr pvReserved,
-        uint dwCoInit
-    );
+$installRoot = Join-Path $env:ProgramFiles "SamoyedIME"
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
 
-    [DllImport(
-        "ole32.dll",
-        CallingConvention = CallingConvention.StdCall
-    )]
-    private static extern void CoUninitialize();
-
-
-    // ========================================================
-    // input.dll
-    // ========================================================
-
-    [DllImport(
-        "kernel32.dll",
-        CharSet = CharSet.Unicode,
-        SetLastError = true
-    )]
-    private static extern IntPtr LoadLibrary(
-        string lpFileName
-    );
-
-    [DllImport(
-        "kernel32.dll",
-        SetLastError = true
-    )]
-    private static extern bool FreeLibrary(
-        IntPtr hModule
-    );
-
-    [DllImport(
-        "kernel32.dll",
-        CharSet = CharSet.Ansi,
-        SetLastError = true
-    )]
-    private static extern IntPtr GetProcAddress(
-        IntPtr hModule,
-        string lpProcName
-    );
-
-
-    // ========================================================
-    // InstallLayoutOrTip
-    // ========================================================
-
-    [UnmanagedFunctionPointer(
-        CallingConvention.StdCall,
-        CharSet = CharSet.Unicode
-    )]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private delegate bool InstallLayoutOrTipDelegate(
-        [MarshalAs(UnmanagedType.LPWStr)]
-        string psz,
-        uint dwFlags
-    );
-
-
-    // ========================================================
-    // SetDefaultLayoutOrTip
-    // ========================================================
-
-    [UnmanagedFunctionPointer(
-        CallingConvention.StdCall,
-        CharSet = CharSet.Unicode
-    )]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private delegate bool SetDefaultLayoutOrTipDelegate(
-        [MarshalAs(UnmanagedType.LPWStr)]
-        string psz,
-        uint dwFlags
-    );
-
-
-    // ========================================================
-    // ITfInputProcessorProfileMgr
-    // ========================================================
-
-    [ComImport]
-    [Guid("71C6E74C-0F28-11D8-A82A-00065B84435C")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ITfInputProcessorProfileMgr
-    {
-        [PreserveSig]
-        int ActivateProfile(
-            uint dwProfileType,
-            ushort langid,
-            ref Guid clsid,
-            ref Guid guidProfile,
-            IntPtr hkl,
-            uint dwFlags
-        );
-    }
-
-
-    // ========================================================
-    // HRESULT
-    // ========================================================
-
-    private static void CheckHResult(
-        int hr,
-        string operation
-    )
-    {
-        if (hr < 0)
-        {
-            throw new COMException(
-                operation
-                + " failed. HRESULT=0x"
-                + ((uint)hr).ToString("X8"),
-                hr
-            );
-        }
-    }
-
-
-    // ========================================================
-    // input.dllの関数取得
-    // ========================================================
-
-    private static T GetFunction<T>(
-        IntPtr module,
-        string name
-    )
-    {
-        IntPtr proc =
-            GetProcAddress(
-                module,
-                name
-            );
-
-        if (proc == IntPtr.Zero)
-        {
-            throw new Win32Exception(
-                Marshal.GetLastWin32Error(),
-                name + " could not be found."
-            );
+if (-not $DllPath) {
+    $DllPath = Join-Path $repositoryRoot "target\release\ime_tsf.dll"
+    if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) {
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            throw "Release DLL not found and cargo is unavailable. Build with cargo or pass -DllPath."
         }
 
-        return (T)(object)
-            Marshal.GetDelegateForFunctionPointer(
-                proc,
-                typeof(T)
-            );
-    }
-
-
-    // ========================================================
-    // InstallLayoutOrTip
-    // ========================================================
-
-    public static void InstallLayoutOrTip(
-        string profile
-    )
-    {
-        string inputDll =
-            System.IO.Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.System
-                ),
-                "input.dll"
-            );
-
-        IntPtr module =
-            LoadLibrary(inputDll);
-
-        if (module == IntPtr.Zero)
-        {
-            throw new Win32Exception(
-                Marshal.GetLastWin32Error(),
-                "input.dll could not be loaded."
-            );
-        }
-
-        try
-        {
-            InstallLayoutOrTipDelegate install =
-                GetFunction<InstallLayoutOrTipDelegate>(
-                    module,
-                    "InstallLayoutOrTip"
-                );
-
-            if (!install(profile, 0))
-            {
-                throw new Win32Exception(
-                    Marshal.GetLastWin32Error(),
-                    "InstallLayoutOrTip failed."
-                );
+        Write-SamoyedProgress 15 BUILDING
+        Push-Location $repositoryRoot
+        try {
+            & cargo build --release -p ime_tsf
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release -p ime_tsf failed with exit code $LASTEXITCODE."
             }
         }
-        finally
-        {
-            FreeLibrary(module);
-        }
-    }
-
-
-    // ========================================================
-    // SetDefaultLayoutOrTip
-    // ========================================================
-
-    public static void SetDefaultLayoutOrTip(
-        string profile
-    )
-    {
-        string inputDll =
-            System.IO.Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.System
-                ),
-                "input.dll"
-            );
-
-        IntPtr module =
-            LoadLibrary(inputDll);
-
-        if (module == IntPtr.Zero)
-        {
-            throw new Win32Exception(
-                Marshal.GetLastWin32Error(),
-                "input.dll could not be loaded."
-            );
-        }
-
-        try
-        {
-            SetDefaultLayoutOrTipDelegate setDefault =
-                GetFunction<SetDefaultLayoutOrTipDelegate>(
-                    module,
-                    "SetDefaultLayoutOrTip"
-                );
-
-            if (!setDefault(profile, 0))
-            {
-                throw new Win32Exception(
-                    Marshal.GetLastWin32Error(),
-                    "SetDefaultLayoutOrTip failed."
-                );
-            }
-        }
-        finally
-        {
-            FreeLibrary(module);
-        }
-    }
-
-
-    // ========================================================
-    // ActivateProfile
-    // ========================================================
-
-    public static void ActivateProfile(
-        string clsidText,
-        string profileGuidText,
-        ushort langId
-    )
-    {
-        // STAでCOMを初期化
-        int coinit =
-            CoInitializeEx(
-                IntPtr.Zero,
-                0x2
-            );
-
-        // S_OK(0) / S_FALSE(1) は続行
-        if (coinit != 0 && coinit != 1)
-        {
-            throw new COMException(
-                "CoInitializeEx failed. HRESULT=0x"
-                + ((uint)coinit).ToString("X8"),
-                coinit
-            );
-        }
-
-        try
-        {
-            Guid clsid =
-                new Guid(clsidText);
-
-            Guid profileGuid =
-                new Guid(profileGuidText);
-
-            Guid profileMgrClsid =
-                new Guid(
-                    "33C53A50-F456-4884-B049-85FD643ECFED"
-                );
-
-            Type profileMgrType =
-                Type.GetTypeFromCLSID(
-                    profileMgrClsid,
-                    true
-                );
-
-            object comObject =
-                Activator.CreateInstance(
-                    profileMgrType
-                );
-
-            IntPtr unk =
-                Marshal.GetIUnknownForObject(
-                    comObject
-                );
-
-            try
-            {
-                ITfInputProcessorProfileMgr mgr =
-                    (ITfInputProcessorProfileMgr)
-                    Marshal.GetTypedObjectForIUnknown(
-                        unk,
-                        typeof(ITfInputProcessorProfileMgr)
-                    );
-
-                // Text Service
-                const uint TF_PROFILETYPE_INPUTPROCESSOR = 0x0001;
-
-                // 現在のデスクトップセッション全体
-                const uint TF_IPPMF_FORSESSION = 0x20000000;
-
-                // ユーザー側のProfileを有効化
-                const uint TF_IPPMF_ENABLEPROFILE = 0x00000001;
-
-                // 現在の入力言語が0x0411でなくても
-                // エラーにせず、日本語へ切り替えた際に有効化
-                const uint TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE = 0x00000004;
-
-                uint flags =
-                    TF_IPPMF_FORSESSION
-                    | TF_IPPMF_ENABLEPROFILE
-                    | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE;
-
-                int hr =
-                    mgr.ActivateProfile(
-                        TF_PROFILETYPE_INPUTPROCESSOR,
-                        langId,
-                        ref clsid,
-                        ref profileGuid,
-                        IntPtr.Zero,
-                        flags
-                    );
-
-                CheckHResult(
-                    hr,
-                    "ITfInputProcessorProfileMgr::ActivateProfile"
-                );
-            }
-            finally
-            {
-                Marshal.Release(unk);
-            }
-        }
-        finally
-        {
-            if (coinit == 0 || coinit == 1)
-            {
-                CoUninitialize();
-            }
+        finally {
+            Pop-Location
         }
     }
 }
-"@
 
+$DllPath = (Resolve-Path -LiteralPath $DllPath -ErrorAction Stop).Path
+$iconSource = Join-Path $PSScriptRoot "samoyed-ime.ico"
+$logoSource = Join-Path $PSScriptRoot "samoyed-ime.png"
+$moduleSource = Join-Path $PSScriptRoot "user_tsf.psm1"
+$uninstallerSource = Join-Path $PSScriptRoot "uninstall_user.ps1"
 
-# ============================================================
-# Profile文字列
-# ============================================================
+foreach ($requiredFile in @($iconSource, $logoSource, $moduleSource, $uninstallerSource)) {
+    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+        throw "Required installer file was not found: $requiredFile"
+    }
+}
 
-$profile =
-    "0x{0:X4}:{1}{2}" -f `
-    $langId, `
-    $clsid, `
-    $profileGuid
+$clsidRegistryPath = "Software\Classes\CLSID\$clsid"
+$inprocRegistryPath = "$clsidRegistryPath\InprocServer32"
+$uninstallRegistryPath = "Software\Microsoft\Windows\CurrentVersion\Uninstall\SamoyedIME"
+$existingInproc = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($inprocRegistryPath)
 
-Write-Host "Installing for current user:"
-Write-Host $profile
-Write-Host ""
+if ($existingInproc) {
+    try {
+        $registeredDll = $existingInproc.GetValue("")
+        if ($registeredDll) {
+            if ([string]::Equals(
+                [IO.Path]::GetFullPath($registeredDll),
+                [IO.Path]::GetFullPath($installRoot + "\ime_tsf.dll"),
+                [StringComparison]::OrdinalIgnoreCase
+            )) {
+                throw "Samoyed IME is already installed for this computer. Uninstall it before reinstalling."
+            }
+            throw "A different Samoyed IME installation is registered at '$registeredDll'. Resolve it before installing."
+        }
+        throw "An incomplete Samoyed IME COM registration already exists. Resolve it before installing."
+    }
+    finally {
+        $existingInproc.Dispose()
+    }
+}
 
+$installRootExisted = Test-Path -LiteralPath $installRoot -PathType Container
+if ($installRootExisted) {
+    if (Test-Path -LiteralPath (Join-Path $installRoot ".samoyed-ime-install.json")) {
+        throw "Samoyed IME files already exist. Uninstall it before reinstalling."
+    }
+    throw "The installation directory already exists but is not owned by this installer: $installRoot"
+}
 
-# ============================================================
-# 現在ユーザーの入力方式へ追加
-# ============================================================
+$installRoot = [IO.Path]::GetFullPath($installRoot)
+$installedDll = Join-Path $installRoot "ime_tsf.dll"
+$installedIcon = Join-Path $installRoot "samoyed-ime.ico"
+$installedLogo = Join-Path $installRoot "samoyed-ime.png"
+$installedModule = Join-Path $installRoot "user_tsf.psm1"
+$installedUninstaller = Join-Path $installRoot "uninstall_user.ps1"
+$installMarker = Join-Path $installRoot ".samoyed-ime-install.json"
 
-[SamoyedUserInstall]::InstallLayoutOrTip(
-    $profile
-)
+$moduleLoaded = $false
+try {
+    Write-SamoyedProgress 35 COPYING
+    New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
+    Copy-Item -LiteralPath $DllPath -Destination $installedDll -Force
+    Copy-Item -LiteralPath $iconSource -Destination $installedIcon -Force
+    Copy-Item -LiteralPath $logoSource -Destination $installedLogo -Force
+    Copy-Item -LiteralPath $moduleSource -Destination $installedModule -Force
+    Copy-Item -LiteralPath $uninstallerSource -Destination $installedUninstaller -Force
 
-Write-Host "Installed Samoyed IME."
+    $marker = [ordered]@{
+        Product = "Samoyed IME"
+        Clsid = $clsid
+        Profile = $profileGuid
+        InstallPath = $installRoot
+    }
+    $marker | ConvertTo-Json | Set-Content -LiteralPath $installMarker -Encoding UTF8
 
+    Write-SamoyedProgress 55 REGISTERING
+    $baseKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($clsidRegistryPath)
+    if (-not $baseKey) {
+        throw "Could not create the machine-wide COM registration."
+    }
+    try {
+        $baseKey.SetValue("", "Samoyed IME", [Microsoft.Win32.RegistryValueKind]::String)
+    }
+    finally {
+        $baseKey.Dispose()
+    }
 
-# ============================================================
-# デフォルト入力方式へ設定
-# ============================================================
+    $inprocKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($inprocRegistryPath)
+    if (-not $inprocKey) {
+        throw "Could not create the machine-wide COM server registration."
+    }
+    try {
+        $inprocKey.SetValue("", $installedDll, [Microsoft.Win32.RegistryValueKind]::String)
+        $inprocKey.SetValue("ThreadingModel", "Apartment", [Microsoft.Win32.RegistryValueKind]::String)
+    }
+    finally {
+        $inprocKey.Dispose()
+    }
 
-[SamoyedUserInstall]::SetDefaultLayoutOrTip(
-    $profile
-)
+    Import-Module $installedModule -Force
+    $moduleLoaded = $true
+    Write-SamoyedProgress 75 REGISTERING
+    [SamoyedUserTsf]::Register($clsid, $profileGuid, [uint16]$langId, $installedIcon)
 
-Write-Host "Set Samoyed IME as default input profile."
+    Write-SamoyedProgress 90 FINALIZING
+    $uninstallKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($uninstallRegistryPath)
+    if (-not $uninstallKey) {
+        throw "Could not create the machine-wide uninstall entry."
+    }
+    try {
+        $uninstallKey.SetValue("DisplayName", "Samoyed IME", [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallKey.SetValue("DisplayVersion", "0.1.0", [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallKey.SetValue("Publisher", "Samoyed IME", [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallKey.SetValue("DisplayIcon", $installedIcon, [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallKey.SetValue("InstallLocation", $installRoot, [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallCommand = "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -ExecutionPolicy Bypass -File `"$installedUninstaller`""
+        $uninstallKey.SetValue("UninstallString", $uninstallCommand, [Microsoft.Win32.RegistryValueKind]::String)
+        $uninstallKey.SetValue("NoModify", 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $uninstallKey.SetValue("NoRepair", 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+    }
+    finally {
+        $uninstallKey.Dispose()
+    }
+}
+catch {
+    $installError = $_
+    $rollbackFailed = $false
 
+    if ($moduleLoaded) {
+        try {
+            [SamoyedUserTsf]::Unregister($clsid, $profileGuid, [uint16]$langId)
+        }
+        catch {
+            Write-Warning "TSF rollback failed: $($_.Exception.Message)"
+            $rollbackFailed = $true
+        }
+    }
 
-# ============================================================
-# TSFセッションへActivate
-# ============================================================
+    if (-not $rollbackFailed) {
+        foreach ($registryPath in @($uninstallRegistryPath, $clsidRegistryPath)) {
+            $providerPath = "HKLM:\$registryPath"
+            if (Test-Path -LiteralPath $providerPath) {
+                try {
+                    Remove-Item -LiteralPath $providerPath -Recurse -Force
+                }
+                catch {
+                    Write-Warning "Registry rollback failed for '$registryPath': $($_.Exception.Message)"
+                    $rollbackFailed = $true
+                    break
+                }
+            }
+        }
+    }
 
-[SamoyedUserInstall]::ActivateProfile(
-    $clsid,
-    $profileGuid,
-    [uint16]$langId
-)
+    if (-not $rollbackFailed) {
+        foreach ($ownedFile in @($installedDll, $installedIcon, $installedLogo, $installedModule, $installedUninstaller, $installMarker)) {
+            if (Test-Path -LiteralPath $ownedFile -PathType Leaf) {
+                try {
+                    Remove-Item -LiteralPath $ownedFile -Force
+                }
+                catch {
+                    Write-Warning "File rollback failed for '$ownedFile': $($_.Exception.Message)"
+                    $rollbackFailed = $true
+                }
+            }
+        }
+        if (Test-Path -LiteralPath $installRoot -PathType Container) {
+            $remaining = Get-ChildItem -LiteralPath $installRoot -Force
+            if (-not $remaining) {
+                try {
+                    Remove-Item -LiteralPath $installRoot -Force
+                }
+                catch {
+                    Write-Warning "Could not remove the empty installation directory: $($_.Exception.Message)"
+                    $rollbackFailed = $true
+                }
+            }
+        }
+    }
 
-Write-Host "Activated Samoyed IME profile."
+    if ($rollbackFailed) {
+        throw "Installation failed and rollback was incomplete. The remaining registration or files were kept to avoid a broken TSF entry. Original error: $($installError.Exception.Message)"
+    }
+    throw $installError
+}
 
-Write-Host ""
-Write-Host "Samoyed IME user installation completed."
+Write-Host "Samoyed IME was installed for this computer."
+Write-Host "Select it from the Windows input method switcher to start using it."
+Write-Host "Uninstall it from Windows Settings > Apps or run '$installedUninstaller'."

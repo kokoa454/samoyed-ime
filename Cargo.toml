@@ -2,6 +2,7 @@
 members = [
     "crates/ime_core",
     "crates/ime_tsf",
+    "crates/ime_installer",
 ]
 
 resolver = "2"
