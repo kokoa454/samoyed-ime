@@ -125,8 +125,17 @@ impl KeyEventSink {
             }
         }
 
-        if modifiers.shift && vk != VK_LEFT.0 && vk != VK_RIGHT.0 && vk != VK_SPACE.0 {
-            return None;
+        if modifiers.shift {
+            if vk == VK_SPACE.0 {
+                return Some(EditAction::InputSpace(true));
+            }
+
+            if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
+                return route_edit_key(vk, state.is_open, ime_state.has_active_input());
+            }
+
+            let ch = vk_to_input_char(vk, lparam, modifiers)?;
+            return route_shifted_character_input(ch, ime_state);
         }
 
         // モード遷移キーをチェック
@@ -137,10 +146,6 @@ impl KeyEventSink {
         // スペースキー（Shiftの有無に応じて全角/半角スペースを入力）
         if vk == VK_SPACE.0 {
             return Some(EditAction::InputSpace(modifiers.shift));
-        }
-
-        if modifiers.shift && !is_ascii_letter_key(vk) {
-            return None;
         }
 
         // 文字入力
@@ -775,16 +780,28 @@ pub(crate) fn route_character_input(
     }
 }
 
-/// 英字キーかどうかを判定する。
-///
+/// 文字入力をEditActionへ変換する（Shiftが押されている場合）。
+/// 
 /// 引数:
-/// * `vk`: Virtual Key code
-///
+/// * `input`: 入力文字
+/// * `ime_state`: 現在のIME状態
 /// 戻り値:
-/// * `true`: 英字キーの場合
-/// * `false`: 英字キーではない場合
-fn is_ascii_letter_key(vk: u16) -> bool {
-    (u16::from(b'A')..=u16::from(b'Z')).contains(&vk)
+/// * `Some(EditAction)`: 文字入力に対応するアクション
+/// * `None`: IMEが文字入力を受け付けない場合
+fn route_shifted_character_input(
+    input: char,
+    ime_state: &ime_core::ImeState,
+) -> Option<EditAction> {
+    if !ime_state.can_input_char(input) {
+        return None;
+    }
+
+    Some(route_character_input(
+        input,
+        true,
+        ime_state.get_input_mode(),
+        ime_state.is_temporary_ascii_input(),
+    ))
 }
 
 /// VKコードをモード切替コマンドへ変換する。
@@ -1593,6 +1610,19 @@ mod tests {
             route_character_input('G', true, InputMode::HalfWidthAlphanumeric, false,),
             EditAction::InputChar('G')
         );
+    }
+
+    #[test]
+    fn test_shifted_symbols_are_routed_into_the_composition() {
+        let ime_state = ImeState::new();
+
+        for symbol in ('!'..='~').filter(|ch| ch.is_ascii_punctuation()) {
+            assert_eq!(
+                route_shifted_character_input(symbol, &ime_state),
+                Some(EditAction::InputChar(symbol)),
+                "Shift+{symbol} should be routed into the IME composition"
+            );
+        }
     }
 
     #[test]
