@@ -564,9 +564,20 @@ impl ImeState {
                 .and_then(|connection_costs| {
                     let converter = KanjiConverter::new(Dictionary::embedded(), &connection_costs);
 
-                    converter
-                        .convert_nbest(&reading, DICTIONARY_NBEST_LIMIT)
-                        .ok()
+                    if reading
+                        .chars()
+                        .any(|ch| ch == HALF_WIDTH_SPACE || ch == FULL_WIDTH_SPACE)
+                    {
+                        Some(Self::convert_reading_with_spaces(
+                            &converter,
+                            &reading,
+                            DICTIONARY_NBEST_LIMIT,
+                        ))
+                    } else {
+                        converter
+                            .convert_nbest(&reading, DICTIONARY_NBEST_LIMIT)
+                            .ok()
+                    }
                 })
                 .unwrap_or_default();
 
@@ -651,6 +662,133 @@ impl ImeState {
         };
         self.composition.insert(ch);
         ch.to_string()
+    }
+
+    /// 空白を文節境界として扱い、空白を直前の変換範囲に保持したまま変換する。
+    /// 
+    /// 引数
+    /// - `converter`: 変換器
+    /// - `reading`: 変換対象の読み
+    /// - `limit`: 最大候補数
+    /// 
+    /// 戻り値
+    /// * `Vec<KanjiConversionResult>`: 変換結果のリスト
+    fn convert_reading_with_spaces(
+        converter: &KanjiConverter<'_, ConnectionCosts>,
+        reading: &str,
+        limit: usize,
+    ) -> Vec<KanjiConversionResult> {
+        let mut leading_spaces = String::new();
+        let mut pending_spaces = String::new();
+        let mut current_word = String::new();
+        let mut chunks: Vec<(String, String)> = Vec::new();
+
+        for ch in reading.chars() {
+            if ch == HALF_WIDTH_SPACE || ch == FULL_WIDTH_SPACE {
+                if !current_word.is_empty() {
+                    chunks.push((std::mem::take(&mut current_word), String::new()));
+                }
+                pending_spaces.push(ch);
+            } else {
+                if !pending_spaces.is_empty() {
+                    if let Some((_, spaces_after)) = chunks.last_mut() {
+                        spaces_after.push_str(&pending_spaces);
+                    } else {
+                        leading_spaces.push_str(&pending_spaces);
+                    }
+                    pending_spaces.clear();
+                }
+                current_word.push(ch);
+            }
+        }
+
+        if !current_word.is_empty() {
+            chunks.push((current_word, String::new()));
+        }
+        if !pending_spaces.is_empty() {
+            if let Some((_, spaces_after)) = chunks.last_mut() {
+                spaces_after.push_str(&pending_spaces);
+            } else {
+                leading_spaces.push_str(&pending_spaces);
+            }
+        }
+
+        if chunks.is_empty() {
+            return Vec::new();
+        }
+
+        let mut combined_paths = vec![KanjiConversionResult {
+            reading: reading.to_string(),
+            segments: Vec::new(),
+            total_cost: 0,
+        }];
+        let mut reading_offset = leading_spaces.chars().count();
+
+        for (chunk_index, (word, spaces_after)) in chunks.iter().enumerate() {
+            let mut word_paths = match converter.convert_nbest(word, limit) {
+                Ok(paths) => paths,
+                Err(crate::kanji_converter::KanjiConversionError::NoPath) => Vec::new(),
+            }
+            .into_iter()
+            .filter(|path| !path.segments.is_empty())
+            .collect::<Vec<_>>();
+            if word_paths.is_empty() {
+                word_paths.push(Self::literal_conversion_result(word));
+            }
+
+            let trailing_space_count = spaces_after.chars().count();
+            for path in &mut word_paths {
+                for segment in &mut path.segments {
+                    segment.start += reading_offset;
+                    segment.end += reading_offset;
+                }
+
+                if chunk_index == 0 && !leading_spaces.is_empty() {
+                    if let Some(first_segment) = path.segments.first_mut() {
+                        first_segment.start = 0;
+                        first_segment.reading.insert_str(0, &leading_spaces);
+                        for candidate in &mut first_segment.candidates {
+                            candidate.surface.insert_str(0, &leading_spaces);
+                        }
+                    }
+                }
+
+                if chunk_index > 0 {
+                    if let Some(first_segment) = path.segments.first_mut() {
+                        for candidate in &mut first_segment.candidates {
+                            candidate.part_of_speech = crate::part_of_speech::PartOfSpeech::Other;
+                        }
+                    }
+                }
+
+                if !spaces_after.is_empty() {
+                    if let Some(last_segment) = path.segments.last_mut() {
+                        last_segment.reading.push_str(spaces_after);
+                        last_segment.end += trailing_space_count;
+                        for candidate in &mut last_segment.candidates {
+                            candidate.surface.push_str(spaces_after);
+                        }
+                    }
+                }
+                path.reading = reading.to_string();
+            }
+
+            let mut next_paths = Vec::new();
+            for prefix in &combined_paths {
+                for word_path in &word_paths {
+                    let mut path = prefix.clone();
+                    path.total_cost += word_path.total_cost;
+                    path.segments.extend(word_path.segments.clone());
+                    next_paths.push(path);
+                }
+            }
+            next_paths.sort_by_key(|path| path.total_cost);
+            next_paths.truncate(limit);
+            combined_paths = next_paths;
+            reading_offset += word.chars().count() + trailing_space_count;
+        }
+
+        combined_paths
     }
 
     /// Compositionが存在するかどうかを取得する。
@@ -2961,6 +3099,68 @@ mod tests {
 
         assert_eq!(selected, last_candidate);
         assert_eq!(state.get_dictionary_candidate_index(), Some(last_index));
+    }
+
+    #[test]
+    fn test_shift_space_cancels_conversion_and_inserts_half_width_space() {
+        let mut state = ImeState::new();
+        for ch in "nihon".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+
+        assert!(state.has_dictionary_conversion());
+
+        state.input_space(true);
+
+        assert!(!state.has_dictionary_conversion());
+        assert_eq!(state.get_dictionary_candidate_index(), None);
+        assert_eq!(state.get_display_text(), "にほん ");
+    }
+
+    #[test]
+    fn test_dictionary_candidates_after_shift_space_and_new_reading() {
+        let mut state = ImeState::new();
+        for ch in "unko".chars() {
+            state.input_char(ch);
+        }
+        state.input_space(false);
+        state.input_space(true);
+
+        for ch in "tteiu".chars() {
+            state.input_char(ch);
+        }
+        assert_eq!(state.get_display_text(), "うんこ っていう");
+
+        state.input_space(false);
+
+        assert!(
+            !state.get_dictionary_candidates().is_empty(),
+            "conversion after an inserted space should provide candidates"
+        );
+        assert_eq!(
+            state.get_dictionary_display_segments(),
+            Some(vec![(0, 4, true), (4, 8, false)])
+        );
+
+        state.move_to_next_dictionary_segment();
+        assert!(
+            !state.get_dictionary_candidates().is_empty(),
+            "the next reading segment should have a candidate list"
+        );
+        assert!(
+            state
+                .get_dictionary_candidates()
+                .iter()
+                .all(|candidate| !candidate.starts_with(' ')),
+            "the separator should not be part of the next segment's candidates"
+        );
+        assert!(
+            state
+                .get_dictionary_candidates()
+                .iter()
+                .any(|candidate| candidate == "っていう")
+        );
     }
 
     #[test]
