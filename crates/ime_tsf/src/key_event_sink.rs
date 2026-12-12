@@ -63,7 +63,29 @@ impl KeyEventSink {
     /// * `Some(EditAction)`: IMEが処理するキーの場合
     /// * `None`: IMEが処理しないキーの場合
     fn get_key_action(&self, vk: u16, lparam: LPARAM) -> Option<EditAction> {
-        let modifiers = ModifierKeyState::current();
+        self.get_key_action_with_modifiers(vk, lparam, ModifierKeyState::current())
+    }
+
+    /// 現在のIME状態から、キーに対応するEditActionを取得する。
+    /// 
+    /// 引数:
+    /// * `vk`: Virtual Key code
+    /// * `lparam`: キーイベントのLPARAM
+    /// * `modifiers`: モディファイアーキーの状態
+    ///
+    /// 戻り値:
+    /// * `Some(EditAction)`: IMEが処理するキーの場合
+    /// * `None`: IMEが処理しないキーの場合
+    fn get_key_action_with_modifiers(
+        &self,
+        vk: u16,
+        lparam: LPARAM,
+        modifiers: ModifierKeyState,
+    ) -> Option<EditAction> {
+        if modifiers.has_non_shift_blocking() {
+            return None;
+        }
+
         let state = self.state.lock().unwrap();
 
         // IMEがOFFの場合は、何もしない
@@ -75,7 +97,7 @@ impl KeyEventSink {
 
         // EscはIMEの状態に応じて処理を分ける
         // 辞書候補の選択中なら元の読みへ戻し、通常の未確定入力中ならClearで入力を消す
-        if vk == VK_ESCAPE.0 && ime_state.has_active_input() {
+        if !modifiers.shift && vk == VK_ESCAPE.0 && ime_state.has_active_input() {
             if ime_state.get_dictionary_candidate_index().is_some() {
                 return Some(EditAction::CancelDictionaryConversion);
             }
@@ -84,7 +106,7 @@ impl KeyEventSink {
         }
 
         // 辞書候補の選択中は、上下矢印を候補移動に割り当てる
-        if !modifiers.has_non_shift_blocking() {
+        if !modifiers.shift {
             if let Some(action) = route_candidate_navigation_key(
                 vk,
                 ime_state.get_dictionary_candidate_index().is_some(),
@@ -93,31 +115,32 @@ impl KeyEventSink {
             }
 
             if ime_state.has_dictionary_conversion() {
-                if modifiers.shift {
-                    if let Some(action) = route_dictionary_bunsetsu_resize_key(vk) {
-                        return Some(action);
-                    }
-                } else if let Some(action) = route_dictionary_segment_navigation_key(vk, true) {
+                if let Some(action) = route_dictionary_segment_navigation_key(vk, true) {
                     return Some(action);
                 }
             }
-        }
-        // モード遷移キーをチェック
-        if let Some(action) = route_edit_key(vk, state.is_open, ime_state.has_active_input()) {
-            if is_function_key(vk) && modifiers.has_blocking() {
-                return None;
+        } else if ime_state.has_dictionary_conversion() {
+            if let Some(action) = route_dictionary_bunsetsu_resize_key(vk) {
+                return Some(action);
             }
-            return Some(action);
         }
 
-        // Ctrl, Alt, Winなどの修飾キーはIMEで処理しない
-        if modifiers.has_non_shift_blocking() {
+        if modifiers.shift && vk != VK_LEFT.0 && vk != VK_RIGHT.0 && vk != VK_SPACE.0 {
             return None;
+        }
+
+        // モード遷移キーをチェック
+        if let Some(action) = route_edit_key(vk, state.is_open, ime_state.has_active_input()) {
+            return Some(action);
         }
 
         // スペースキー（Shiftの有無に応じて全角/半角スペースを入力）
         if vk == VK_SPACE.0 {
             return Some(EditAction::InputSpace(modifiers.shift));
+        }
+
+        if modifiers.shift && !is_ascii_letter_key(vk) {
+            return None;
         }
 
         // 文字入力
@@ -224,45 +247,42 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
             modifiers.right_win,
         ));
 
-        // モード切替キーとIME ONキーの処理
-        {
-            let state = self.state.lock().unwrap();
-            if state.is_open {
-                if let Some(command) = route_mode_key(vk, true, modifiers.shift) {
-                    drop(state);
-                    let Some(context) = pic.as_ref() else {
-                        return Ok(BOOL(1));
-                    };
-                    if let Err(e) = SharedState::request_edit_session(
-                        self.state.clone(),
-                        context,
-                        EditAction::ApplyModeCommand(command),
-                    ) {
-                        log(&format!("[SamoyedIME] RequestEditSession failed: {:?}", e));
-                        return Ok(BOOL(1));
-                    }
-                    {
-                        {
-                            let mut state = self.state.lock().unwrap();
-                            state.eaten_keys.insert(vk);
-                            if vk == VK_DBE_ALPHANUMERIC.0 {
-                                state.eaten_keys.insert(VK_DBE_HIRAGANA.0);
-                            } else if vk == VK_DBE_HIRAGANA.0 {
-                                state.eaten_keys.insert(VK_DBE_ALPHANUMERIC.0);
-                            }
+        if modifiers.is_unmodified() {
+            // モード切替キーとIME ONキーの処理
+            {
+                let state = self.state.lock().unwrap();
+                if state.is_open {
+                    if let Some(command) = route_mode_key(vk, true, false) {
+                        drop(state);
+                        let Some(context) = pic.as_ref() else {
+                            return Ok(BOOL(1));
+                        };
+                        if let Err(e) = SharedState::request_edit_session(
+                            self.state.clone(),
+                            context,
+                            EditAction::ApplyModeCommand(command),
+                        ) {
+                            log(&format!("[SamoyedIME] RequestEditSession failed: {:?}", e));
+                            return Ok(BOOL(1));
                         }
+                        let mut state = self.state.lock().unwrap();
+                        state.eaten_keys.insert(vk);
+                        if vk == VK_DBE_ALPHANUMERIC.0 {
+                            state.eaten_keys.insert(VK_DBE_HIRAGANA.0);
+                        } else if vk == VK_DBE_HIRAGANA.0 {
+                            state.eaten_keys.insert(VK_DBE_ALPHANUMERIC.0);
+                        }
+                        drop(state);
 
                         SharedState::notify_lang_bar_update(&self.state);
                         return Ok(BOOL(1));
                     }
-                }
-            } else if let Some(target_mode) = ime_on_target_mode(vk, modifiers.shift) {
-                drop(state);
-                if self.should_toggle_now() {
-                    self.toggle_open(pic, Some(target_mode));
-                }
+                } else if let Some(target_mode) = ime_on_target_mode(vk, false) {
+                    drop(state);
+                    if self.should_toggle_now() {
+                        self.toggle_open(pic, Some(target_mode));
+                    }
 
-                {
                     let mut state = self.state.lock().unwrap();
                     state.eaten_keys.insert(vk);
                     if vk == VK_DBE_ALPHANUMERIC.0 {
@@ -270,20 +290,20 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
                     } else if vk == VK_DBE_HIRAGANA.0 {
                         state.eaten_keys.insert(VK_DBE_ALPHANUMERIC.0);
                     }
+                    return Ok(BOOL(1));
                 }
+            }
+
+            if is_toggle_key(vk) {
+                if self.should_toggle_now() {
+                    self.toggle_open(pic, None);
+                } else {
+                    log("[SamoyedIME] Toggle key ignored (debounced)");
+                }
+                let mut state = self.state.lock().unwrap();
+                state.eaten_keys.insert(vk);
                 return Ok(BOOL(1));
             }
-        }
-
-        if is_toggle_key(vk) {
-            if self.should_toggle_now() {
-                self.toggle_open(pic, None);
-            } else {
-                log("[SamoyedIME] Toggle key ignored (debounced)");
-            }
-            let mut state = self.state.lock().unwrap();
-            state.eaten_keys.insert(vk);
-            return Ok(BOOL(1));
         }
 
         let Some(context) = pic.as_ref() else {
@@ -345,9 +365,10 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
         }
 
         let modifiers = ModifierKeyState::current();
-        if is_toggle_key(vk)
-            || is_ime_on_key(vk, modifiers.shift)
-            || route_mode_key(vk, true, modifiers.shift).is_some()
+        if modifiers.is_unmodified()
+            && (is_toggle_key(vk)
+                || is_ime_on_key(vk, false)
+                || route_mode_key(vk, true, false).is_some())
         {
             return Ok(BOOL(1));
         }
@@ -376,16 +397,16 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
 
         log(&format!("[SamoyedIME] OnTestKeyDown: VK=0x{:X}", vk));
 
-        if is_toggle_key(vk) {
+        let modifiers = ModifierKeyState::current();
+        if modifiers.is_unmodified() && is_toggle_key(vk) {
             return Ok(BOOL(1));
         }
 
-        {
-            let modifiers = ModifierKeyState::current();
+        if modifiers.is_unmodified() {
             let state = self.state.lock().unwrap();
-            if state.is_open && route_mode_key(vk, true, modifiers.shift).is_some() {
+            if state.is_open && route_mode_key(vk, true, false).is_some() {
                 return Ok(BOOL(1));
-            } else if !state.is_open && is_ime_on_key(vk, modifiers.shift) {
+            } else if !state.is_open && is_ime_on_key(vk, false) {
                 return Ok(BOOL(1));
             }
         }
@@ -430,9 +451,10 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
 
         let modifiers = ModifierKeyState::current();
 
-        if is_toggle_key(vk)
-            || is_ime_on_key(vk, modifiers.shift)
-            || route_mode_key(vk, true, modifiers.shift).is_some()
+        if modifiers.is_unmodified()
+            && (is_toggle_key(vk)
+                || is_ime_on_key(vk, false)
+                || route_mode_key(vk, true, false).is_some())
         {
             return Ok(BOOL(1));
         }
@@ -468,7 +490,7 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
 }
 
 /// キーボードの修飾キー状態。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ModifierKeyState {
     alt: bool,       // Altキーが押下されているか
     control: bool,   // Ctrlキーが押下されているか
@@ -507,6 +529,10 @@ impl ModifierKeyState {
     /// * `false`: それ以外の場合
     fn has_blocking(self) -> bool {
         self.has_non_shift_blocking() || self.shift
+    }
+
+    fn is_unmodified(self) -> bool {
+        !self.has_blocking()
     }
 }
 
@@ -749,16 +775,16 @@ pub(crate) fn route_character_input(
     }
 }
 
-/// ファンクションキー（F6〜F10）かどうかを判定する。
+/// 英字キーかどうかを判定する。
 ///
 /// 引数:
 /// * `vk`: Virtual Key code
 ///
 /// 戻り値:
-/// * `true`: ファンクションキーの場合
-/// * `false`: ファンクションキーでない場合
-fn is_function_key(vk: u16) -> bool {
-    (VK_F6.0..=VK_F10.0).contains(&vk)
+/// * `true`: 英字キーの場合
+/// * `false`: 英字キーではない場合
+fn is_ascii_letter_key(vk: u16) -> bool {
+    (u16::from(b'A')..=u16::from(b'Z')).contains(&vk)
 }
 
 /// VKコードをモード切替コマンドへ変換する。
@@ -839,10 +865,29 @@ pub(crate) fn is_ime_on_key(vk: u16, is_shift: bool) -> bool {
 /// テスト
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use ime_core::{ImeState, InputMode};
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F1, VK_SPACE, VK_UP};
 
     use super::*;
+
+    fn key_event_sink_with_state(ime_state: ImeState) -> KeyEventSink {
+        let state = SharedState {
+            client_id: None,
+            thread_mgr: None,
+            keystroke_mgr: None,
+            ime_state,
+            composition: None,
+            eaten_keys: std::collections::HashSet::new(),
+            is_open: true,
+            lang_bar_item_sink: None,
+            candidate_ui: None,
+            candidate_ui_state: None,
+            candidate_ui_id: None,
+        };
+        KeyEventSink::new(Arc::new(Mutex::new(state)))
+    }
 
     #[test]
     fn test_can_accept_input() {
@@ -1604,23 +1649,18 @@ mod tests {
 
     #[test]
     fn test_modifier_key_state_classification() {
-        // 修飾キーなし
-        let none = ModifierKeyState {
-            alt: false,
-            control: false,
-            shift: false,
-            left_win: false,
-            right_win: false,
-        };
+        let none = ModifierKeyState::default();
 
         assert!(!none.has_non_shift_blocking());
         assert!(!none.has_blocking());
+        assert!(none.is_unmodified());
 
         // Altのみ
         let alt = ModifierKeyState { alt: true, ..none };
 
         assert!(alt.has_non_shift_blocking());
         assert!(alt.has_blocking());
+        assert!(!alt.is_unmodified());
 
         // Shiftのみ
         let shift = ModifierKeyState {
@@ -1630,6 +1670,7 @@ mod tests {
 
         assert!(!shift.has_non_shift_blocking());
         assert!(shift.has_blocking());
+        assert!(!shift.is_unmodified());
 
         // Alt + Ctrl
         let alt_ctrl = ModifierKeyState {
@@ -1640,6 +1681,7 @@ mod tests {
 
         assert!(alt_ctrl.has_non_shift_blocking());
         assert!(alt_ctrl.has_blocking());
+        assert!(!alt_ctrl.is_unmodified());
 
         // Alt + Shift
         let alt_shift = ModifierKeyState {
@@ -1650,5 +1692,108 @@ mod tests {
 
         assert!(alt_shift.has_non_shift_blocking());
         assert!(alt_shift.has_blocking());
+
+        assert!(
+            !ModifierKeyState {
+                left_win: true,
+                ..none
+            }
+            .is_unmodified()
+        );
+        assert!(
+            !ModifierKeyState {
+                right_win: true,
+                ..none
+            }
+            .is_unmodified()
+        );
+    }
+
+    #[test]
+    fn test_key_action_leaves_unassigned_modifier_combinations_to_the_app() {
+        let mut ime_state = ImeState::new();
+        for ch in "kana".chars() {
+            ime_state.input_char(ch);
+        }
+        let sink = key_event_sink_with_state(ime_state);
+
+        let ctrl = ModifierKeyState {
+            control: true,
+            ..ModifierKeyState::default()
+        };
+        let alt = ModifierKeyState {
+            alt: true,
+            ..ModifierKeyState::default()
+        };
+        let win = ModifierKeyState {
+            left_win: true,
+            ..ModifierKeyState::default()
+        };
+        let shift = ModifierKeyState {
+            shift: true,
+            ..ModifierKeyState::default()
+        };
+
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_BACK.0, LPARAM(0), ctrl),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_ESCAPE.0, LPARAM(0), alt),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_LEFT.0, LPARAM(0), win),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_BACK.0, LPARAM(0), shift),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_RETURN.0, LPARAM(0), shift),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_F6.0, LPARAM(0), shift),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_SPACE.0, LPARAM(0), shift),
+            Some(EditAction::InputSpace(true))
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_LEFT.0, LPARAM(0), shift),
+            Some(EditAction::MoveCursorLeft)
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_BACK.0, LPARAM(0), ModifierKeyState::default()),
+            Some(EditAction::Backspace)
+        );
+    }
+
+    #[test]
+    fn test_key_action_routes_only_assigned_shift_navigation() {
+        let mut ime_state = ImeState::new();
+        for ch in "hattayoichi".chars() {
+            ime_state.input_char(ch);
+        }
+        ime_state.input_space(false);
+        assert!(ime_state.has_dictionary_conversion());
+
+        let sink = key_event_sink_with_state(ime_state);
+        let shift = ModifierKeyState {
+            shift: true,
+            ..ModifierKeyState::default()
+        };
+
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_UP.0, LPARAM(0), shift),
+            None
+        );
+        assert_eq!(
+            sink.get_key_action_with_modifiers(VK_LEFT.0, LPARAM(0), shift),
+            Some(EditAction::ShrinkDictionaryBunsetsu)
+        );
     }
 }
