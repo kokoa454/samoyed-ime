@@ -5,14 +5,12 @@ use std::sync::{Arc, Mutex};
 use ime_core::ImeState;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_UP};
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement,
     ITfCompartmentMgr, ITfComposition, ITfContext, ITfDisplayAttributeInfo,
     ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink,
     ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE, TF_MOD_ALT,
-    TF_PRESERVEDKEY,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
 use windows::core::{GUID, Interface, Ref, Result as WinResult, implement};
 
@@ -25,38 +23,11 @@ use crate::key_event_sink::KeyEventSink;
 use crate::lang_bar::SamoyedLangBarItem;
 use crate::logging::log;
 
-// N-best変換経路切り替え用のPreserved Key GUID
-pub(crate) const GUID_SAMOYED_NBEST_PREVIOUS: GUID =
-    GUID::from_u128(0x67d38a11_20e4_4c7b_9a21_6f589b2c0001);
-
-pub(crate) const GUID_SAMOYED_NBEST_NEXT: GUID =
-    GUID::from_u128(0x67d38a11_20e4_4c7b_9a21_6f589b2c0002);
-
-// Alt + 上矢印
-pub(crate) const PRESERVED_KEY_NBEST_PREVIOUS: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
-    uVKey: VK_UP.0 as u32,
-    uModifiers: TF_MOD_ALT,
-};
-
-// Alt + 下矢印
-pub(crate) const PRESERVED_KEY_NBEST_NEXT: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
-    uVKey: VK_DOWN.0 as u32,
-    uModifiers: TF_MOD_ALT,
-};
-
-/// Preserved Keyの登録状態
-#[derive(Default)]
-struct PreservedKeyRegistration {
-    previous: bool,
-    next: bool,
-}
-
 /// TSF Text Service本体
 #[implement(ITfTextInputProcessor, ITfDisplayAttributeProvider)]
 pub struct TextService {
     state: Arc<Mutex<SharedState>>, // TextServiceが共有する状態
     lang_bar_item: Mutex<Option<ITfLangBarItem>>, // LangBarItemへのポインタ
-    preserved_keys: Mutex<PreservedKeyRegistration>, // Preserved Keyの登録状態
 }
 
 impl TextService {
@@ -81,7 +52,6 @@ impl TextService {
                 candidate_ui_id: None,
             })),
             lang_bar_item: Mutex::new(None),
-            preserved_keys: Mutex::new(PreservedKeyRegistration::default()),
         }
     }
 }
@@ -140,51 +110,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // KeyEventSinkをTSFへ登録
         unsafe {
             keystroke_mgr.AdviseKeyEventSink(tid, &sink, true)?;
-        }
-
-        // Preserved Keyの登録状態を初期化
-        *self.preserved_keys.lock().unwrap() = PreservedKeyRegistration::default();
-
-        // Alt + 上矢印を登録
-        match unsafe {
-            keystroke_mgr.PreserveKey(
-                tid,
-                &GUID_SAMOYED_NBEST_PREVIOUS,
-                &PRESERVED_KEY_NBEST_PREVIOUS,
-                &[],
-            )
-        } {
-            Ok(()) => {
-                self.preserved_keys.lock().unwrap().previous = true;
-                log("[SamoyedIME] Preserved Key registered: Alt+Up");
-            }
-            Err(e) => {
-                log(&format!(
-                    "[SamoyedIME] Preserved Key registration failed: Alt+Up: {:?}",
-                    e
-                ));
-            }
-        }
-
-        // Alt + 下矢印を登録
-        match unsafe {
-            keystroke_mgr.PreserveKey(
-                tid,
-                &GUID_SAMOYED_NBEST_NEXT,
-                &PRESERVED_KEY_NBEST_NEXT,
-                &[],
-            )
-        } {
-            Ok(()) => {
-                self.preserved_keys.lock().unwrap().next = true;
-                log("[SamoyedIME] Preserved Key registered: Alt+Down");
-            }
-            Err(e) => {
-                log(&format!(
-                    "[SamoyedIME] Preserved Key registration failed: Alt+Down: {:?}",
-                    e
-                ));
-            }
         }
 
         // LangBarItemを登録する
@@ -251,49 +176,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
             (client_id, keystroke_mgr)
         };
-
-        // 登録済みPreserved Keyの状態を取得してリセット
-        let registered = {
-            let mut registered = self.preserved_keys.lock().unwrap();
-            std::mem::take(&mut *registered)
-        };
-
-        if let Some(keystroke_mgr) = keystroke_mgr.as_ref() {
-            // Alt + 上矢印を解除
-            if registered.previous {
-                match unsafe {
-                    keystroke_mgr
-                        .UnpreserveKey(&GUID_SAMOYED_NBEST_PREVIOUS, &PRESERVED_KEY_NBEST_PREVIOUS)
-                } {
-                    Ok(()) => {
-                        log("[SamoyedIME] Preserved Key unregistered: Alt+Up");
-                    }
-                    Err(e) => {
-                        log(&format!(
-                            "[SamoyedIME] Preserved Key unregistration failed: Alt+Up: {:?}",
-                            e
-                        ));
-                    }
-                }
-            }
-
-            // Alt + 下矢印を解除
-            if registered.next {
-                match unsafe {
-                    keystroke_mgr.UnpreserveKey(&GUID_SAMOYED_NBEST_NEXT, &PRESERVED_KEY_NBEST_NEXT)
-                } {
-                    Ok(()) => {
-                        log("[SamoyedIME] Preserved Key unregistered: Alt+Down");
-                    }
-                    Err(e) => {
-                        log(&format!(
-                            "[SamoyedIME] Preserved Key unregistration failed: Alt+Down: {:?}",
-                            e
-                        ));
-                    }
-                }
-            }
-        }
 
         // KeyEventSinkの登録を解除
         if let (Some(client_id), Some(keystroke_mgr)) = (client_id, keystroke_mgr) {

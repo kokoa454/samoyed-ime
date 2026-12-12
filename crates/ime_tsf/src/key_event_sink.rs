@@ -14,9 +14,7 @@ use windows::core::{BOOL, GUID, Ref, Result as WinResult, implement};
 
 use crate::edit_session::EditAction;
 use crate::logging::log;
-use crate::text_input_processor::{
-    GUID_SAMOYED_NBEST_NEXT, GUID_SAMOYED_NBEST_PREVIOUS, SharedState,
-};
+use crate::text_input_processor::SharedState;
 use ime_core::{InputMode, ModeCommand};
 
 /// キーイベントを受け取るTSF Sink
@@ -452,55 +450,8 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
     /// * `Ok(BOOL(0))`: キーを処理しなかった場合
     /// * `Ok(BOOL(1))`: キーを処理した場合
     /// * `Err(E_UNEXPECTED)`: 予期しないエラーが発生した場合
-    fn OnPreservedKey(&self, pic: Ref<'_, ITfContext>, rguid: *const GUID) -> WinResult<BOOL> {
-        let Some(command_guid) = (unsafe { rguid.as_ref() }) else {
-            log("[SamoyedIME] OnPreservedKey: invalid GUID");
-            return Ok(BOOL(0));
-        };
-
-        let action = if *command_guid == GUID_SAMOYED_NBEST_PREVIOUS {
-            EditAction::MoveDictionaryPathPrevious
-        } else if *command_guid == GUID_SAMOYED_NBEST_NEXT {
-            EditAction::MoveDictionaryPathNext
-        } else {
-            log(&format!(
-                "[SamoyedIME] OnPreservedKey: unknown GUID={:?}",
-                command_guid
-            ));
-            return Ok(BOOL(0));
-        };
-
-        // IMEがONで、複数の変換経路がある場合のみ処理する
-        let can_switch_path = {
-            let state = self.state.lock().unwrap();
-
-            state.is_open && state.ime_state.get_dictionary_path_count() > 1
-        };
-
-        if !can_switch_path {
-            log("[SamoyedIME] OnPreservedKey: no alternative dictionary path");
-            return Ok(BOOL(0));
-        }
-
-        let Some(context) = pic.as_ref() else {
-            log("[SamoyedIME] OnPreservedKey: no context");
-            return Ok(BOOL(0));
-        };
-
-        if let Err(e) = SharedState::request_edit_session(self.state.clone(), context, action) {
-            log(&format!(
-                "[SamoyedIME] OnPreservedKey: RequestEditSession failed: {:?}",
-                e
-            ));
-            return Ok(BOOL(0));
-        }
-
-        log(&format!(
-            "[SamoyedIME] OnPreservedKey: handled GUID={:?}",
-            command_guid
-        ));
-
-        Ok(BOOL(1))
+    fn OnPreservedKey(&self, _pic: Ref<'_, ITfContext>, _rguid: *const GUID) -> WinResult<BOOL> {
+        Ok(BOOL(0))
     }
 
     /// フォーカスが変更されたときに呼ばれる。

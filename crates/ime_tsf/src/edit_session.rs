@@ -43,8 +43,6 @@ pub enum EditAction {
     MoveDictionarySegmentNext,        // 次の文節へ移動
     ShrinkDictionaryBunsetsu,         // 選択中の文節を縮める
     ExpandDictionaryBunsetsu,         // 選択中の文節を伸ばす
-    MoveDictionaryPathPrevious,       // 前のN-best経路へ切り替え
-    MoveDictionaryPathNext,           // 次のN-best経路へ切り替え
 }
 
 /// Composition終了通知Sink
@@ -272,17 +270,6 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                         ime_state.expand_dictionary_bunsetsu();
                     })
                 }
-
-                // 前のN-best経路へ切り替え
-                EditAction::MoveDictionaryPathPrevious => {
-                    self.update_state_and_text(ec, |ime_state| {
-                        ime_state.select_previous_dictionary_path();
-                    })
-                }
-                // 次のN-best経路へ切り替え
-                EditAction::MoveDictionaryPathNext => self.update_state_and_text(ec, |ime_state| {
-                    ime_state.select_next_dictionary_path();
-                }),
             }
         }
     }
