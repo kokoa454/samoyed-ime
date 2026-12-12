@@ -3,18 +3,18 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use ime_core::ImeState;
-use windows::core::{implement, Interface, Ref, Result as WinResult, GUID};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement, ITfCompartmentMgr, ITfComposition,
-    ITfContext, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
-    ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink, ITfKeystrokeMgr,
-    ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCandidateListUIElement,
+    ITfCompartmentMgr, ITfComposition, ITfContext, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfKeyEventSink,
+    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemSink, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
+use windows::core::{GUID, Interface, Ref, Result as WinResult, implement};
 
+use crate::LIVE_OBJECT_COUNT;
 use crate::candidate_ui::CandidateUiState;
 use crate::candidate_window;
 use crate::display_attribute::{DisplayAttributeProvider, EnumDisplayAttributeInfo};
@@ -22,7 +22,7 @@ use crate::edit_session::{EditAction, SamoyedIMEEditSession};
 use crate::key_event_sink::KeyEventSink;
 use crate::lang_bar::SamoyedLangBarItem;
 use crate::logging::log;
-use crate::LIVE_OBJECT_COUNT;
+use crate::mode_indicator;
 
 static DICTIONARY_PRELOAD_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -173,7 +173,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 error
             ));
         }
-
         Ok(())
     }
 
@@ -185,6 +184,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Deactivate(&self) -> WinResult<()> {
         log("[SamoyedIME] TextService::Deactivate");
         candidate_window::shutdown();
+        mode_indicator::shutdown();
 
         // LangBarItemをTSFから削除
         let thread_mgr = {

@@ -17,6 +17,7 @@ use crate::display_attribute::{
     GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED, clear_display_attribute, set_display_attribute,
 };
 use crate::logging::log;
+use crate::mode_indicator;
 use crate::text_input_processor::SharedState;
 
 /// EditSessionで実行する操作
@@ -34,6 +35,7 @@ pub enum EditAction {
     CancelDictionaryConversion,       // 辞書変換をキャンセルして元の読みへ戻す
     SetOpen(bool, Option<InputMode>), // IMEの開閉状態を変更
     ApplyModeCommand(ModeCommand),    // モードコマンドを適用
+    ShowModeIndicator,                // 現在の入力モードをキャレット位置に表示
     ConvertComposition(InputMode),    // ファンクションキーによるComposition変換
     InputSpace(bool),                 // スペースを入力 (is_shift)
     MoveCandidatePrevious,            // 前の変換候補へ移動
@@ -209,7 +211,11 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
 
                 // IMEの開閉状態を変更
                 EditAction::SetOpen(is_open, target_mode) => {
-                    self.set_open(ec, *is_open, *target_mode)
+                    let result = self.set_open(ec, *is_open, *target_mode);
+                    if result.is_ok() {
+                        self.show_mode_indicator(ec);
+                    }
+                    result
                 }
 
                 // モードコマンドを適用
@@ -218,7 +224,15 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                         ime_state.apply_mode_command(*command);
                     });
                     SharedState::notify_lang_bar_update(&self.state);
+                    if result.is_ok() {
+                        self.show_mode_indicator(ec);
+                    }
                     result
+                }
+
+                EditAction::ShowModeIndicator => {
+                    self.show_mode_indicator(ec);
+                    Ok(())
                 }
 
                 // ファンクションキーによるComposition変換
@@ -276,6 +290,24 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
 }
 
 impl SamoyedIMEEditSession {
+    /// 現在の入力モードをキャレット位置に表示する。
+    ///
+    /// 引数
+    /// * `edit_cookie`: EditCookie
+    fn show_mode_indicator(&self, edit_cookie: u32) {
+        let (symbol, mode, is_open) = {
+            let state = self.state.lock().unwrap();
+            let mode = state.ime_state.get_input_mode();
+            let is_open = state.is_open;
+            (
+                crate::lang_bar::mode_to_info(mode, is_open).0,
+                mode,
+                is_open,
+            )
+        };
+        mode_indicator::show(&self.context, edit_cookie, symbol, mode, is_open);
+    }
+
     /// IME状態を更新し、Compositionへ反映する。
     ///
     /// 引数

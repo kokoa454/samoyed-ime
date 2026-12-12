@@ -14,6 +14,7 @@ use windows::core::{BOOL, GUID, Interface, Ref, Result as WinResult, implement};
 use ime_core::InputMode;
 
 use crate::CLSID_SAMOYED_IME;
+use crate::edit_session::EditAction;
 use crate::logging::log;
 use crate::text_input_processor::SharedState;
 
@@ -141,15 +142,53 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_POINTER)`: _pt が NULL の場合
     fn OnClick(&self, _click: TfLBIClick, _pt: &POINT, _prcarea: *const RECT) -> WinResult<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.is_open {
+        let thread_mgr = {
+            let mut state = self.state.lock().unwrap();
+            if !state.is_open {
+                return Ok(());
+            }
             state
                 .ime_state
                 .apply_mode_command(ime_core::ModeCommand::SwitchKanaType);
-        }
-        drop(state);
+            state.thread_mgr.clone()
+        };
 
         self.update();
+
+        let Some(thread_mgr) = thread_mgr else {
+            log("[SamoyedIME] LangBarItem::OnClick has no thread manager");
+            return Ok(());
+        };
+
+        match unsafe { thread_mgr.GetFocus() } {
+            Ok(document_mgr) => match unsafe { document_mgr.GetTop() } {
+                Ok(context) => {
+                    if let Err(error) = SharedState::request_edit_session(
+                        self.state.clone(),
+                        &context,
+                        EditAction::ShowModeIndicator,
+                    ) {
+                        log(&format!(
+                            "[SamoyedIME] Could not request mode indicator edit session: {:?}",
+                            error
+                        ));
+                    }
+                }
+                Err(error) => {
+                    log(&format!(
+                        "[SamoyedIME] Could not get focused TSF context: {:?}",
+                        error
+                    ));
+                }
+            },
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Could not get focused TSF document: {:?}",
+                    error
+                ));
+            }
+        };
+
         Ok(())
     }
 

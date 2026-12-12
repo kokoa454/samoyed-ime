@@ -6,6 +6,7 @@ mod edit_session;
 mod key_event_sink;
 mod lang_bar;
 mod logging;
+mod mode_indicator;
 mod text_input_processor;
 
 use std::ffi::c_void;
