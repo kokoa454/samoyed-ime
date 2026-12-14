@@ -287,7 +287,6 @@ pub fn romaji_to_hiragana(text: &str) -> String {
     result
 }
 
-/// テスト
 #[cfg(test)]
 mod tests {
     use super::*;

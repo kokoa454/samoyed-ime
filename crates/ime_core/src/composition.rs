@@ -93,7 +93,6 @@ impl Composition {
     }
 }
 
-/// テスト
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,10 +100,6 @@ mod tests {
     fn composition_to_string(composition: &Composition) -> String {
         composition.get_content_units().iter().collect()
     }
-
-    // ============================================================
-    // 初期状態
-    // ============================================================
 
     #[test]
     fn test_new() {
@@ -114,10 +109,6 @@ mod tests {
         assert_eq!(composition.get_content_units_len(), 0);
         assert_eq!(composition.get_cursor_pos(), 0);
     }
-
-    // ============================================================
-    // 挿入
-    // ============================================================
 
     #[test]
     fn test_insert() {
@@ -156,10 +147,6 @@ mod tests {
         assert_eq!(composition_to_string(&composition), "あいう");
         assert_eq!(composition.get_cursor_pos(), 2);
     }
-
-    // ============================================================
-    // Backspace
-    // ============================================================
 
     #[test]
     fn test_backspace() {
@@ -203,10 +190,6 @@ mod tests {
         assert_eq!(composition_to_string(&composition), "あう");
         assert_eq!(composition.get_cursor_pos(), 1);
     }
-
-    // ============================================================
-    // Delete
-    // ============================================================
 
     #[test]
     fn test_delete() {
@@ -253,10 +236,6 @@ mod tests {
         assert_eq!(composition.get_cursor_pos(), 1);
     }
 
-    // ============================================================
-    // クリア
-    // ============================================================
-
     #[test]
     fn test_clear() {
         let mut composition = Composition::new();
@@ -271,10 +250,6 @@ mod tests {
         assert_eq!(composition.get_content_units_len(), 0);
         assert_eq!(composition.get_cursor_pos(), 0);
     }
-
-    // ============================================================
-    // カーソル右移動
-    // ============================================================
 
     #[test]
     fn test_move_cursor_right() {
@@ -309,10 +284,6 @@ mod tests {
         assert_eq!(composition.get_cursor_pos(), 2);
     }
 
-    // ============================================================
-    // カーソル左移動
-    // ============================================================
-
     #[test]
     fn test_move_cursor_left() {
         let mut composition = Composition::new();
@@ -346,10 +317,6 @@ mod tests {
         assert_eq!(composition.get_cursor_pos(), 0);
     }
 
-    // ============================================================
-    // Home / End
-    // ============================================================
-
     #[test]
     fn test_move_cursor_to_head() {
         let mut composition = Composition::new();
@@ -377,10 +344,6 @@ mod tests {
         assert_eq!(composition.get_cursor_pos(), 3);
     }
 
-    // ============================================================
-    // 挿入・削除・カーソル移動の組み合わせ
-    // ============================================================
-
     #[test]
     fn test_insert_delete_and_move_cursor() {
         let mut composition = Composition::new();
@@ -388,28 +351,22 @@ mod tests {
         composition.insert('あ');
         composition.insert('う');
 
-        // あ｜う
         composition.move_cursor_left();
 
-        // あ｜う → あい｜う
         composition.insert('い');
 
         assert_eq!(composition_to_string(&composition), "あいう");
         assert_eq!(composition.get_cursor_pos(), 2);
 
-        // あ｜う
         composition.move_cursor_left();
 
-        // あ｜いう → あう
         composition.delete();
 
         assert_eq!(composition_to_string(&composition), "あう");
         assert_eq!(composition.get_cursor_pos(), 1);
 
-        // あ｜う → ｜あう
         composition.move_cursor_to_head();
 
-        // ｜あう → あう
         composition.delete();
 
         assert_eq!(composition_to_string(&composition), "う");
@@ -424,25 +381,18 @@ mod tests {
         composition.insert('い');
         composition.insert('う');
 
-        // あい｜う
         composition.move_cursor_left();
 
-        // あ｜う
         composition.backspace();
 
         assert_eq!(composition_to_string(&composition), "あう");
         assert_eq!(composition.get_cursor_pos(), 1);
 
-        // あ｜う → あ｜
         composition.delete();
 
         assert_eq!(composition_to_string(&composition), "あ");
         assert_eq!(composition.get_cursor_pos(), 1);
     }
-
-    // ============================================================
-    // 境界値
-    // ============================================================
 
     #[test]
     fn test_empty_composition_operations() {
@@ -491,10 +441,6 @@ mod tests {
 
         assert_eq!(composition.get_cursor_pos(), 0);
     }
-
-    // ============================================================
-    // Unicode
-    // ============================================================
 
     #[test]
     fn test_unicode_characters() {

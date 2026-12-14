@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/ime_settings",
     "crates/ime_core",
     "crates/ime_tsf",
     "crates/ime_installer",

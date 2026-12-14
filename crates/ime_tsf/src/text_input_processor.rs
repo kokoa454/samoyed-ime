@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-use ime_core::{ImeState, InputMode};
+use ime_core::{ImeSettings, ImeState, InputMode, InputStyle};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
@@ -76,12 +76,17 @@ impl TextService {
 
         log("[SamoyedIME] TextService::Create");
 
+        let settings = ImeSettings::load_or_default();
+        let mut ime_state = ImeState::new();
+        ime_state.set_input_style(settings.input_style);
+
         Self {
             state: Arc::new(Mutex::new(SharedState {
                 client_id: None,
                 thread_mgr: None,
                 keystroke_mgr: None,
-                ime_state: ImeState::new(),
+                ime_state,
+                settings,
                 composition: None,
                 eaten_keys: HashSet::new(),
                 is_open: true,
@@ -139,6 +144,9 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             state.thread_mgr = Some(thread_mgr.clone());
             state.keystroke_mgr = Some(keystroke_mgr.clone());
             state.ime_state.clear();
+            state.settings = ImeSettings::load_or_default();
+            let input_style = state.settings.input_style;
+            state.ime_state.set_input_style(input_style);
             state.composition = None;
             state.eaten_keys.clear();
         }
@@ -261,6 +269,7 @@ pub struct SharedState {
     pub thread_mgr: Option<ITfThreadMgr>, // TSF Thread Manager
     pub keystroke_mgr: Option<ITfKeystrokeMgr>, // KeystrokeMgrへのポインタ
     pub ime_state: ImeState,    // IMEの状態
+    pub settings: ImeSettings,  // IMEの設定
     pub composition: Option<ITfComposition>, // 変換中のコンポジション
     pub eaten_keys: HashSet<u16>, // 入力済みのキー
     pub is_open: bool,          // キーボードが開いているかどうか
@@ -319,21 +328,27 @@ impl SharedState {
     }
 
     /// 現在の入力モードをTSFの入力モードコンパートメントへ反映する。
-    /// 
+    ///
     /// 引数:
     /// * `state`: TextServiceの共有状態
     pub(crate) fn sync_input_mode_compartment(state: &Arc<Mutex<Self>>) {
-        let (thread_mgr, client_id, mode, is_open) = {
+        let (thread_mgr, client_id, mode, is_open, roman_flag) = {
             let state = state.lock().unwrap();
             let (Some(thread_mgr), Some(client_id)) = (state.thread_mgr.clone(), state.client_id)
             else {
                 return;
+            };
+            let roman_flag = if state.ime_state.get_input_style() == InputStyle::Romaji {
+                TF_CONVERSIONMODE_ROMAN as i32
+            } else {
+                0
             };
             (
                 thread_mgr,
                 client_id,
                 state.ime_state.get_input_mode(),
                 state.is_open,
+                roman_flag,
             )
         };
 
@@ -342,19 +357,16 @@ impl SharedState {
         } else {
             match mode {
                 InputMode::Hiragana => {
-                    (TF_CONVERSIONMODE_NATIVE
-                        | TF_CONVERSIONMODE_FULLSHAPE
-                        | TF_CONVERSIONMODE_ROMAN) as i32
+                    (TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_FULLSHAPE) as i32 | roman_flag
                 }
-                InputMode::FullWidthKatakana => (TF_CONVERSIONMODE_NATIVE
-                    | TF_CONVERSIONMODE_KATAKANA
-                    | TF_CONVERSIONMODE_FULLSHAPE
-                    | TF_CONVERSIONMODE_ROMAN)
-                    as i32,
-                InputMode::HalfWidthKatakana => {
+                InputMode::FullWidthKatakana => {
                     (TF_CONVERSIONMODE_NATIVE
                         | TF_CONVERSIONMODE_KATAKANA
-                        | TF_CONVERSIONMODE_ROMAN) as i32
+                        | TF_CONVERSIONMODE_FULLSHAPE) as i32
+                        | roman_flag
+                }
+                InputMode::HalfWidthKatakana => {
+                    (TF_CONVERSIONMODE_NATIVE | TF_CONVERSIONMODE_KATAKANA) as i32 | roman_flag
                 }
                 InputMode::FullWidthAlphanumeric => {
                     (TF_CONVERSIONMODE_FULLSHAPE | TF_CONVERSIONMODE_ROMAN) as i32
@@ -368,9 +380,9 @@ impl SharedState {
         let Ok(compartment_mgr) = thread_mgr.cast::<ITfCompartmentMgr>() else {
             return;
         };
-        let Ok(compartment) =
-            (unsafe { compartment_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) })
-        else {
+        let Ok(compartment) = (unsafe {
+            compartment_mgr.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
+        }) else {
             return;
         };
         let value = VARIANT::from(conversion_mode);

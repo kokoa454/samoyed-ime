@@ -189,14 +189,6 @@ impl ConnectionCostProvider for ConnectionCosts<'_> {
 mod tests {
     use super::*;
 
-    /// テスト用の連接コストバイナリを作る。
-    ///
-    /// 引数:
-    /// * `dimension`: 行列の次元
-    /// * `costs`: 連接コストの配列（right_id * dimension + left_id の順序）
-    ///
-    /// 戻り値:
-    /// * `Vec<u8>`: バイナリデータ
     fn make_binary(dimension: u32, costs: &[u16]) -> Vec<u8> {
         let mut bytes = Vec::new();
 
@@ -212,13 +204,6 @@ mod tests {
 
     #[test]
     fn reads_costs_in_right_left_order() {
-        // 2x2の行列:
-        //
-        //             left=0  left=1
-        // right=0        0       7
-        // right=1       11      13
-        //
-        // フラット化すると [0, 7, 11, 13]
         let bytes = make_binary(2, &[0, 7, 11, 13]);
         let costs = ConnectionCosts::from_bytes(&bytes).unwrap();
 
@@ -263,7 +248,6 @@ mod tests {
 
     #[test]
     fn rejects_wrong_cost_count() {
-        // 2x2なら4個必要だが、3個しかない。
         let bytes = make_binary(2, &[0, 1, 2]);
 
         assert_eq!(
@@ -276,12 +260,10 @@ mod tests {
     fn embedded_matrix_can_be_loaded() {
         let costs = ConnectionCosts::embedded().unwrap();
 
-        // BOS/EOS ID 0 が有効なIDとして参照できることを確認
         assert!(costs.start_cost(0).is_some());
         assert!(costs.end_cost(0).is_some());
     }
 
-    /// 期待するサイズより余分なバイトがある場合は拒否する。
     #[test]
     fn rejects_trailing_bytes() {
         let mut bytes = make_binary(1, &[42]);
@@ -293,7 +275,6 @@ mod tests {
         );
     }
 
-    /// 行列のサイズ計算がオーバーフローする場合は拒否する。
     #[test]
     fn rejects_size_overflow() {
         let mut bytes = Vec::new();
@@ -307,7 +288,6 @@ mod tests {
         );
     }
 
-    /// u16の上位ビットを含むコスト値を正しく読み取る。
     #[test]
     fn preserves_unsigned_cost_values() {
         let bytes = make_binary(2, &[0, 32_768, 65_535, 42]);
@@ -317,7 +297,6 @@ mod tests {
         assert_eq!(costs.transition_cost(1, 0), Some(65_535));
     }
 
-    /// 行列の次元を超える文脈IDは拒否する。
     #[test]
     fn rejects_out_of_range_context_ids() {
         let bytes = make_binary(2, &[0, 7, 11, 13]);

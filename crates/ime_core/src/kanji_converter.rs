@@ -1198,8 +1198,6 @@ mod tests {
         }
     }
 
-    /// テスト用の接続コスト。
-    /// 実際のMozcの接続コストではない。
     #[derive(Default)]
     struct TestConnectionCosts {
         transitions: HashMap<(u16, u16), i32>,
@@ -1253,10 +1251,8 @@ mod tests {
             .map(|reading| dictionary.lookup(reading))
             .collect();
 
-        // (現在の文節に対応する辞書エントリのインデックス, 累積コスト)
         let mut states = Vec::<(usize, i64)>::new();
 
-        // 最初の文節を初期化する
         for (index, entry) in entries[0].iter().enumerate() {
             if entry.surface != surfaces[0] {
                 continue;
@@ -1273,7 +1269,6 @@ mod tests {
             return None;
         }
 
-        // 2番目以降の文節を順番に評価する
         for segment_index in 1..readings.len() {
             let mut next_states = Vec::<(usize, i64)>::new();
 
@@ -1317,7 +1312,6 @@ mod tests {
             }
         }
 
-        // 文末コストを加算する
         states
             .iter()
             .filter_map(|&(index, cost)| {
@@ -1342,7 +1336,6 @@ mod tests {
 
         let mut costs = TestConnectionCosts::default();
 
-        // 「あ」→「い」の接続を高コストにする。
         costs.transitions.insert((1, 3), 1000);
 
         let converter = KanjiConverter::new(&dictionary, &costs);
@@ -1369,7 +1362,6 @@ mod tests {
 
         let mut costs = TestConnectionCosts::default();
 
-        // 「安」は単語コストが低いが、後ろの「兎」との接続を高くする。
         costs.transitions.insert((6, 4), 100);
 
         let converter = KanjiConverter::new(&dictionary, &costs);
@@ -1433,13 +1425,10 @@ mod tests {
             .convert("にほんご")
             .expect("にほんご should have a complete conversion path");
 
-        // 入力した読みが変換結果に保持されている。
         assert_eq!(result.reading, "にほんご");
 
-        // 実際のMozc辞書から「日本語」を選択できることを確認する。
         assert_eq!(result.surface(), "日本語");
 
-        // 文節の読みを連結すると、入力した読みと一致する。
         let joined_reading: String = result
             .segments
             .iter()
@@ -1448,7 +1437,6 @@ mod tests {
 
         assert_eq!(joined_reading, "にほんご");
 
-        // 文節の開始・終了位置が連続していることを確認する。
         assert_eq!(
             result.segments.first().map(|segment| segment.start),
             Some(0)
@@ -1463,7 +1451,6 @@ mod tests {
             assert_eq!(pair[0].end, pair[1].start);
         }
 
-        // 選択された候補から総コストを再計算する。
         let selected_candidates: Vec<&KanjiCandidate> = result
             .segments
             .iter()
@@ -1577,7 +1564,6 @@ mod tests {
         let dictionary = Dictionary::embedded();
         let connection_costs = crate::connection_costs::ConnectionCosts::embedded().unwrap();
 
-        // 入力の各位置から、辞書に一致する読みを列挙する。
         for (char_index, (byte_index, _)) in reading.char_indices().enumerate() {
             let suffix = &reading[byte_index..];
 
@@ -1598,7 +1584,6 @@ mod tests {
             println!("位置={char_index}, 残りの読み={suffix:?}, 一致={matches:?}");
         }
 
-        // 入力全体を Viterbi 変換する。
         let converter = KanjiConverter::new(dictionary, &connection_costs);
 
         let result = converter.convert(reading);
@@ -1695,12 +1680,10 @@ mod tests {
 
         let reading = "あしたは10じにいきます";
 
-        // passthroughを経由せず、通常のViterbi探索を直接実行する。
         let result = converter
             .convert_contiguous(reading)
             .expect("Viterbi conversion should succeed");
 
-        // 文節の読みを連結すると元の入力と一致する。
         let joined_reading: String = result
             .segments
             .iter()
@@ -1709,7 +1692,6 @@ mod tests {
 
         assert_eq!(joined_reading, reading);
 
-        // 数字の文節は1つだけであること。
         let numeric_segments: Vec<_> = result
             .segments
             .iter()
@@ -1728,13 +1710,10 @@ mod tests {
 
         assert_eq!(numeric_segment.selected_candidate().unwrap().surface, "10");
 
-        // 文節の範囲が連続していること。
         for pair in result.segments.windows(2) {
             assert_eq!(pair[0].end, pair[1].start);
         }
 
-        // 統合後の文節から再計算したコストと、
-        // Viterbi探索の総コストが一致すること。
         let selected: Vec<_> = result
             .segments
             .iter()
@@ -1762,7 +1741,6 @@ mod tests {
         assert_eq!(result.total_cost, recomputed_cost);
     }
 
-    /// 変換精度評価用データ
     #[derive(Debug, Clone, Copy)]
     struct ConversionEvaluationCase {
         id: &'static str,
@@ -1771,12 +1749,7 @@ mod tests {
         expected_segmentation: &'static str,
     }
 
-    /// 初期評価コーパス
-    ///
-    /// ここに登録する期待値は、改善目標であり、
-    /// 現在の変換結果が必ず一致することを意味しない。
     const CONVERSION_EVALUATION_CASES: &[ConversionEvaluationCase] = &[
-        // 文節分割・複合語
         ConversionEvaluationCase {
             id: "S01",
             reading: "はったよいち",
@@ -1807,7 +1780,6 @@ mod tests {
             expected: "環境整備",
             expected_segmentation: "かんきょう / せいび",
         },
-        // 同音異義語・文脈判断
         ConversionEvaluationCase {
             id: "H01",
             reading: "はしをわたる",
@@ -1838,7 +1810,6 @@ mod tests {
             expected: "記者が汽車で帰る",
             expected_segmentation: "きしゃ / が / きしゃ / で / かえる",
         },
-        // 活用・文法・助詞
         ConversionEvaluationCase {
             id: "G01",
             reading: "うけつけでうけつける",
@@ -1869,7 +1840,6 @@ mod tests {
             expected: "仕事が終わったら連絡して",
             expected_segmentation: "しごと / が / おわったら / れんらくして",
         },
-        // 数字・数量表現
         ConversionEvaluationCase {
             id: "N01",
             reading: "2026ねん11がつ1にち",
@@ -1900,7 +1870,6 @@ mod tests {
             expected: "12.5パーセント",
             expected_segmentation: "12.5 / ぱーせんと",
         },
-        // 句読点・記号
         ConversionEvaluationCase {
             id: "P01",
             reading: "きょうはあめです。あしたははれです。",
@@ -1933,10 +1902,6 @@ mod tests {
         },
     ];
 
-    /// 実際の埋め込み辞書・接続コストで評価コーパスを実行する。
-    ///
-    /// まだ期待値との一致をassertしない。
-    /// まず現在の変換結果と文節境界を記録する。
     #[test]
     fn diagnose_conversion_evaluation_corpus() {
         let dictionary = Dictionary::embedded();
@@ -2004,7 +1969,6 @@ mod tests {
         );
     }
 
-    /// 期待する分割経路について、辞書エントリと接続コストを調べる。
     #[test]
     fn diagnose_split_dictionary_entries() {
         let dictionary = Dictionary::embedded();
@@ -2026,7 +1990,6 @@ mod tests {
             println!("========== {} ==========", case_id);
             println!("Input: {}", input);
 
-            // 各分割単位が辞書に登録されているか調べる。
             for (part_index, &part) in parts.iter().enumerate() {
                 let entries = dictionary.lookup(part);
 
@@ -2045,7 +2008,6 @@ mod tests {
                 }
             }
 
-            // 文頭から最初の単語へ接続できるか調べる。
             println!();
             println!("Start connections:");
 
@@ -2060,7 +2022,6 @@ mod tests {
                 }
             }
 
-            // 隣接する単語同士が接続可能か調べる。
             println!();
             println!("Transition connections:");
 
@@ -2100,7 +2061,6 @@ mod tests {
                 }
             }
 
-            // 最後の単語から文末へ接続できるか調べる。
             println!();
             println!("End connections:");
 
@@ -2117,7 +2077,6 @@ mod tests {
         }
     }
 
-    /// 指定した入力の各位置から、Trieが取得する読みを診断する。
     #[test]
     fn diagnose_split_prefix_search() {
         let dictionary = Dictionary::embedded();
@@ -2160,7 +2119,6 @@ mod tests {
         }
     }
 
-    /// 同音異義語や誤変換が発生した入力の候補順位を診断する。
     #[test]
     fn diagnose_ambiguous_candidate_ranking() {
         let dictionary = Dictionary::embedded();
@@ -2227,12 +2185,6 @@ mod tests {
         }
     }
 
-    /// 選択された前後の文節に対して、
-    /// 各候補の接続コストを個別に確認する。
-    ///
-    /// 注意:
-    /// 前後の文節は現在の最良経路を使用する。
-    /// 候補ごとの最適な前後経路を再探索するものではない。
     #[test]
     fn diagnose_local_transition_costs() {
         let dictionary = Dictionary::embedded();
@@ -2415,8 +2367,6 @@ mod tests {
         assert_eq!(results[0].surface(), "亜");
     }
 
-    /// 実際の埋め込み辞書と接続コストを使って、
-    /// N-bestの変換経路を診断する。
     #[test]
     fn diagnose_nbest_embedded_dictionary() {
         let dictionary = Dictionary::embedded();
@@ -2542,7 +2492,6 @@ mod tests {
         }
     }
 
-    /// 目的の文節経路のコストとN-bestの順位を比較する。
     #[test]
     fn diagnose_expected_path_costs() {
         let dictionary = Dictionary::embedded();

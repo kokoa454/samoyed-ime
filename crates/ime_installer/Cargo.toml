@@ -5,9 +5,10 @@ edition = "2024"
 
 [[bin]]
 name = "samoyed-ime-installer"
-path = "src/main.rs"
+path = "src/installer.rs"
 
 [dependencies]
+ime_settings = { path = "../ime_settings" }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

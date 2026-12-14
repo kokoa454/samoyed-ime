@@ -5,9 +5,20 @@ version = 4
 [[package]]
 name = "ime_core"
 version = "0.1.0"
+dependencies = [
+ "ime_settings",
+]
 
 [[package]]
 name = "ime_installer"
+version = "0.1.0"
+dependencies = [
+ "ime_settings",
+ "windows",
+]
+
+[[package]]
+name = "ime_settings"
 version = "0.1.0"
 dependencies = [
  "windows",

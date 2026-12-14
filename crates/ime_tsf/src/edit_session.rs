@@ -2,7 +2,7 @@ use std::mem::ManuallyDrop;
 use std::ptr::null;
 use std::sync::{Arc, Mutex};
 
-use ime_core::{ImeState, InputMode, ModeCommand};
+use ime_core::{ImeState, InputMode, InputStyle, ModeCommand};
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext, ITfContextComposition,
     ITfEditSession, ITfEditSession_Impl, ITfRange, ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END,
@@ -35,6 +35,7 @@ pub enum EditAction {
     CancelDictionaryConversion,       // 辞書変換をキャンセルして元の読みへ戻す
     SetOpen(bool, Option<InputMode>), // IMEの開閉状態を変更
     ApplyModeCommand(ModeCommand),    // モードコマンドを適用
+    SetInputStyle(InputStyle),        // 入力方式を変更
     ShowModeIndicator,                // 現在の入力モードをキャレット位置に表示
     ConvertComposition(InputMode),    // ファンクションキーによるComposition変換
     InputSpace(bool),                 // スペースを入力 (is_shift)
@@ -229,6 +230,16 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                     if result.is_ok() {
                         self.show_mode_indicator(ec);
                     }
+                    result
+                }
+
+                // 入力方式を変更
+                EditAction::SetInputStyle(style) => {
+                    let result = self.update_state_and_text(ec, |ime_state| {
+                        ime_state.set_input_style(*style);
+                    });
+                    SharedState::sync_input_mode_compartment(&self.state);
+                    SharedState::notify_lang_bar_update(&self.state);
                     result
                 }
 

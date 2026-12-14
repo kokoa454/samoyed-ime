@@ -781,7 +781,7 @@ pub(crate) fn route_character_input(
 }
 
 /// 文字入力をEditActionへ変換する（Shiftが押されている場合）。
-/// 
+///
 /// 引数:
 /// * `input`: 入力文字
 /// * `ime_state`: 現在のIME状態
@@ -879,7 +879,6 @@ pub(crate) fn is_ime_on_key(vk: u16, is_shift: bool) -> bool {
     ime_on_target_mode(vk, is_shift).is_some()
 }
 
-/// テスト
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -895,6 +894,7 @@ mod tests {
             thread_mgr: None,
             keystroke_mgr: None,
             ime_state,
+            settings: ime_core::ImeSettings::default(),
             composition: None,
             eaten_keys: std::collections::HashSet::new(),
             is_open: true,
@@ -990,7 +990,6 @@ mod tests {
 
     #[test]
     fn test_route_mode_key() {
-        // かなキー：どのモードからでもひらがなに戻るコマンド
         assert_eq!(
             route_mode_key(VK_KANA.0, true, false),
             Some(ModeCommand::SetInputMode(InputMode::Hiragana))
@@ -1001,47 +1000,39 @@ mod tests {
         );
         assert_eq!(route_mode_key(VK_KANA.0, false, false), None);
 
-        // 全角カタカナ
         assert_eq!(
             route_mode_key(VK_DBE_KATAKANA.0, true, false),
             Some(ModeCommand::SetInputMode(InputMode::FullWidthKatakana))
         );
 
-        // 無変換キー：かな巡回
         assert_eq!(
             route_mode_key(VK_NONCONVERT.0, true, false),
             Some(ModeCommand::SwitchKanaType)
         );
 
-        // 英数キー（Capsキー Shiftなし）：半角英数 ⇔ ひらがな切り替え
         assert_eq!(
             route_mode_key(VK_CAPITAL.0, true, false),
             Some(ModeCommand::ToggleAlphanumeric)
         );
-        // Shift+CapsはCapsLockなのでIMEでフックしない
         assert_eq!(route_mode_key(VK_CAPITAL.0, true, true), None);
 
-        // VK_DBE_ALPHANUMERIC
         assert_eq!(
             route_mode_key(VK_DBE_ALPHANUMERIC.0, true, false),
             Some(ModeCommand::ToggleAlphanumeric)
         );
 
-        // IMEがOFFのときはモード切替キーにならない
         assert_eq!(route_mode_key(VK_CAPITAL.0, false, false), None);
         assert_eq!(route_mode_key(VK_DBE_ALPHANUMERIC.0, false, false), None);
         assert_eq!(route_mode_key(VK_DBE_HIRAGANA.0, false, false), None);
         assert_eq!(route_mode_key(VK_DBE_KATAKANA.0, false, false), None);
         assert_eq!(route_mode_key(VK_NONCONVERT.0, false, false), None);
 
-        // その他
         assert_eq!(route_mode_key(VK_F1.0, true, false), None);
         assert_eq!(route_mode_key(VK_SPACE.0, true, false), None);
     }
 
     #[test]
     fn test_ime_on_target_mode() {
-        // Capsキー（Shiftなし）または英数キーで半角英数モードでIME ON
         assert_eq!(
             ime_on_target_mode(VK_CAPITAL.0, false),
             Some(InputMode::HalfWidthAlphanumeric)
@@ -1050,16 +1041,13 @@ mod tests {
             ime_on_target_mode(VK_DBE_ALPHANUMERIC.0, false),
             Some(InputMode::HalfWidthAlphanumeric)
         );
-        // Shift+Capsは除外（Windows標準のCapsLock動作）
         assert_eq!(ime_on_target_mode(VK_CAPITAL.0, true), None);
 
-        // カタカナキーで全角カタカナモードでIME ON
         assert_eq!(
             ime_on_target_mode(VK_DBE_KATAKANA.0, false),
             Some(InputMode::FullWidthKatakana)
         );
 
-        // かなキーでひらがなモードでIME ON
         assert_eq!(
             ime_on_target_mode(VK_KANA.0, false),
             Some(InputMode::Hiragana)
@@ -1069,7 +1057,6 @@ mod tests {
             Some(InputMode::Hiragana)
         );
 
-        // 無関係なキー
         assert_eq!(ime_on_target_mode(VK_F1.0, false), None);
         assert_eq!(ime_on_target_mode(VK_SPACE.0, false), None);
     }
@@ -1086,11 +1073,6 @@ mod tests {
         assert!(!is_ime_on_key(VK_SPACE.0, false));
     }
 
-    // ============================================================
-    // route_mode_key の詳細テスト
-    // ============================================================
-
-    /// IME ON中にCapsキー(Shiftなし)でToggleAlphanumericが返る
     #[test]
     fn test_route_mode_key_caps_no_shift_returns_toggle() {
         let result = route_mode_key(VK_CAPITAL.0, true, false);
@@ -1101,7 +1083,6 @@ mod tests {
         );
     }
 
-    /// IME ON中にShift+CapsはNone (CapsLock切り替えをIMEが横取りしない)
     #[test]
     fn test_route_mode_key_caps_with_shift_returns_none() {
         let result = route_mode_key(VK_CAPITAL.0, true, true);
@@ -1111,7 +1092,6 @@ mod tests {
         );
     }
 
-    /// IME OFF 中はどのモードキーもNone
     #[test]
     fn test_route_mode_key_all_return_none_when_ime_off() {
         let mode_keys = [
@@ -1132,7 +1112,6 @@ mod tests {
         }
     }
 
-    /// VK_DBE_ALPHANUMERIC でも ToggleAlphanumeric が返る
     #[test]
     fn test_route_mode_key_dbe_alphanumeric_is_toggle() {
         assert_eq!(
@@ -1140,17 +1119,14 @@ mod tests {
             Some(ModeCommand::ToggleAlphanumeric),
             "VK_DBE_ALPHANUMERIC(英数キー) → ToggleAlphanumeric"
         );
-        // Shiftあり・なしどちらでも効く(VK_DBE_ALPHANUMERIC はShift関係ない)
         assert_eq!(
             route_mode_key(VK_DBE_ALPHANUMERIC.0, true, true),
             Some(ModeCommand::ToggleAlphanumeric),
         );
     }
 
-    /// かな系キーのルーティングを全パターン確認
     #[test]
     fn test_route_mode_key_kana_variants() {
-        // VK_KANA と VK_DBE_HIRAGANA は両方ひらがな
         for &vk in &[VK_KANA.0, VK_DBE_HIRAGANA.0] {
             assert_eq!(
                 route_mode_key(vk, true, false),
@@ -1160,27 +1136,19 @@ mod tests {
             );
         }
 
-        // VK_DBE_KATAKANA は全角カタカナ
         assert_eq!(
             route_mode_key(VK_DBE_KATAKANA.0, true, false),
             Some(ModeCommand::SetInputMode(InputMode::FullWidthKatakana)),
         );
 
-        // VK_NONCONVERT は SwitchKanaType
         assert_eq!(
             route_mode_key(VK_NONCONVERT.0, true, false),
             Some(ModeCommand::SwitchKanaType),
         );
     }
 
-    // ============================================================
-    // ime_on_target_mode の詳細テスト
-    // ============================================================
-
-    /// IME OFF→ON のターゲットモードがキーによって正しく決まる
     #[test]
     fn test_ime_on_target_mode_all_keys() {
-        // Caps(Shiftなし) / 英数キー → 半角英数でON
         assert_eq!(
             ime_on_target_mode(VK_CAPITAL.0, false),
             Some(InputMode::HalfWidthAlphanumeric),
@@ -1190,7 +1158,6 @@ mod tests {
             Some(InputMode::HalfWidthAlphanumeric),
         );
 
-        // かなキー → ひらがなでON
         assert_eq!(
             ime_on_target_mode(VK_KANA.0, false),
             Some(InputMode::Hiragana),
@@ -1200,25 +1167,17 @@ mod tests {
             Some(InputMode::Hiragana),
         );
 
-        // カタカナキー → 全角カタカナでON
         assert_eq!(
             ime_on_target_mode(VK_DBE_KATAKANA.0, false),
             Some(InputMode::FullWidthKatakana),
         );
 
-        // Shift+Caps は CapsLock なので対象外
         assert_eq!(ime_on_target_mode(VK_CAPITAL.0, true), None);
 
-        // 関係ないキー
         assert_eq!(ime_on_target_mode(VK_F1.0, false), None);
         assert_eq!(ime_on_target_mode(VK_SPACE.0, false), None);
     }
 
-    // ============================================================
-    // route_edit_key の詳細テスト
-    // ============================================================
-
-    /// 無変換キーはIME ONトリガーにならない
     #[test]
     fn test_ime_on_target_mode_nonconvert_is_not_ime_on_key() {
         assert_eq!(
@@ -1229,7 +1188,6 @@ mod tests {
         assert!(!is_ime_on_key(VK_NONCONVERT.0, false));
     }
 
-    /// 無変換キーはIMEトグルキーでもない
     #[test]
     fn test_nonconvert_is_not_toggle_key() {
         assert!(
@@ -1238,7 +1196,6 @@ mod tests {
         );
     }
 
-    /// 未確定文字列がある場合のみ編集キーをIMEが処理する
     #[test]
     fn test_route_edit_key_only_when_has_active_input() {
         let edit_keys = [
@@ -1283,7 +1240,6 @@ mod tests {
         ];
 
         for (vk, expected) in &edit_keys {
-            // IME ON + 未確定あり → IMEが処理
             assert_eq!(
                 route_edit_key(*vk, true, true),
                 *expected,
@@ -1291,7 +1247,6 @@ mod tests {
                 vk
             );
 
-            // IME ON + 未確定なし → アプリへ渡す
             assert_eq!(
                 route_edit_key(*vk, true, false),
                 None,
@@ -1299,7 +1254,6 @@ mod tests {
                 vk
             );
 
-            // IME OFF → アプリへ渡す
             assert_eq!(
                 route_edit_key(*vk, false, true),
                 None,
@@ -1309,11 +1263,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // エンドツーエンド: キールーティング → モード遷移の統合テスト
-    // ============================================================
-
-    /// ひらがなモードでCapsキーを押すと半角英数モードになる
     #[test]
     fn test_e2e_caps_from_hiragana_switches_to_half_width_alphanumeric() {
         let mut state = ImeState::new();
@@ -1330,7 +1279,6 @@ mod tests {
         );
     }
 
-    /// 半角英数モードでCapsキーを押すとひらがなモードに戻る
     #[test]
     fn test_e2e_caps_from_half_width_alphanumeric_switches_to_hiragana() {
         let mut state = ImeState::new();
@@ -1347,23 +1295,19 @@ mod tests {
         );
     }
 
-    /// 英数キー（VK_DBE_ALPHANUMERIC）でも同じくひらがな↔半角英数がトグルする
     #[test]
     fn test_e2e_dbe_alphanumeric_toggles_hiragana_and_half_width() {
         let mut state = ImeState::new();
 
-        // ひらがな → 半角英数
         let cmd = route_mode_key(VK_DBE_ALPHANUMERIC.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
 
-        // 半角英数 → ひらがな
         let cmd = route_mode_key(VK_DBE_ALPHANUMERIC.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
     }
 
-    /// カタカナモードからCapsキーを押すとひらがなに戻る（半角英数ではない）
     #[test]
     fn test_e2e_caps_from_katakana_returns_to_hiragana() {
         let mut state = ImeState::new();
@@ -1379,7 +1323,6 @@ mod tests {
         );
     }
 
-    /// 全角英数モードからCapsキーを押すとひらがなに戻る
     #[test]
     fn test_e2e_caps_from_full_width_alphanumeric_returns_to_hiragana() {
         let mut state = ImeState::new();
@@ -1395,7 +1338,6 @@ mod tests {
         );
     }
 
-    /// 半角カタカナモードからCapsキーを押すとひらがなに戻る
     #[test]
     fn test_e2e_caps_from_half_width_katakana_returns_to_hiragana() {
         let mut state = ImeState::new();
@@ -1411,7 +1353,6 @@ mod tests {
         );
     }
 
-    /// 半角英数モードでaaaaと入力した状態でCapsキーを押すと「ああああ」になり、再度押すと「aaaa」に戻る
     #[test]
     fn test_e2e_caps_toggles_composition_aaaa_and_hiragana() {
         let mut state = ImeState::new();
@@ -1422,20 +1363,17 @@ mod tests {
         }
         assert_eq!(state.get_display_text(), "aaaa");
 
-        // Capsキー押下
         let cmd = route_mode_key(VK_CAPITAL.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "ああああ");
 
-        // 再度Capsキー押下
         let cmd = route_mode_key(VK_CAPITAL.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
         assert_eq!(state.get_display_text(), "aaaa");
     }
 
-    /// ひらがなモードでああああと入力した状態でVK_DBE_ALPHANUMERICを押すと「aaaa」になり、再度押すと「ああああ」に戻る
     #[test]
     fn test_e2e_dbe_alphanumeric_toggles_composition_hiragana_and_aaaa() {
         let mut state = ImeState::new();
@@ -1446,20 +1384,17 @@ mod tests {
         }
         assert_eq!(state.get_display_text(), "ああああ");
 
-        // VK_DBE_ALPHANUMERIC押下
         let cmd = route_mode_key(VK_DBE_ALPHANUMERIC.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
         assert_eq!(state.get_display_text(), "aaaa");
 
-        // 再度VK_DBE_ALPHANUMERIC押下
         let cmd = route_mode_key(VK_DBE_ALPHANUMERIC.0, true, false).unwrap();
         state.apply_mode_command(cmd);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "ああああ");
     }
 
-    /// F6〜F10のファンクションキーによる変換E2Eテスト
     #[test]
     fn test_e2e_function_keys_f6_to_f10() {
         let run_test = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
@@ -1478,7 +1413,6 @@ mod tests {
                 _ => panic!("Expected ConvertComposition"),
             }
             assert_eq!(state.get_display_text(), expected);
-            // 入力モード自体はひらがなのまま
             assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         };
 
@@ -1489,7 +1423,6 @@ mod tests {
         run_test(VK_F10, "tesuto");
     }
 
-    /// スペースキー（VK_SPACE）がInputSpaceアクションにルーティングされるテスト
     #[test]
     fn test_space_action_routing() {
         let shared_state = SharedState {
@@ -1497,6 +1430,7 @@ mod tests {
             thread_mgr: None,
             keystroke_mgr: None,
             ime_state: ImeState::new(),
+            settings: ime_core::ImeSettings::default(),
             composition: None,
             eaten_keys: std::collections::HashSet::new(),
             is_open: true,
@@ -1513,61 +1447,48 @@ mod tests {
         assert!(matches!(action, Some(EditAction::InputSpace(_))));
     }
 
-    /// Google日本語入力の挙動に準拠したスペース / Shift+スペースの各モードE2Eテスト
     #[test]
     fn test_e2e_space_and_shift_space_all_modes() {
-        // 1. ひらがなモード
-        // Space -> 「　あ」
         let mut state = ImeState::new();
         state.input_space(false);
         state.input_char('a');
         assert_eq!(state.get_display_text(), "　あ");
 
-        // Shift+Space -> 「 あ」
         let mut state = ImeState::new();
         state.input_space(true);
         state.input_char('a');
         assert_eq!(state.get_display_text(), " あ");
 
-        // 2. 全角カタカナモード
-        // Space -> 「　ア」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::FullWidthKatakana);
         state.input_space(false);
         state.input_char('a');
         assert_eq!(state.get_display_text(), "　ア");
 
-        // Shift+Space -> 「 ア」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::FullWidthKatakana);
         state.input_space(true);
         state.input_char('a');
         assert_eq!(state.get_display_text(), " ア");
 
-        // 3. 半角カタカナモード
-        // Space -> 「 ｱ」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
         state.input_space(false);
         state.input_char('a');
         assert_eq!(state.get_display_text(), " ｱ");
 
-        // Shift+Space -> 「　ｱ」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
         state.input_space(true);
         state.input_char('a');
         assert_eq!(state.get_display_text(), "　ｱ");
 
-        // 4. 半角英数モード
-        // Space -> 「 a」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthAlphanumeric);
         state.input_space(false);
         state.input_char('a');
         assert_eq!(state.get_display_text(), " a");
 
-        // Shift+Space -> 「　a」
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthAlphanumeric);
         state.input_space(true);
@@ -1587,11 +1508,9 @@ mod tests {
             Some(EditAction::MoveCandidateNext)
         );
 
-        // 候補選択中でなければ、上下矢印は候補移動として処理しない。
         assert_eq!(route_candidate_navigation_key(VK_UP.0, false), None);
         assert_eq!(route_candidate_navigation_key(VK_DOWN.0, false), None);
 
-        // その他のキーは候補移動に割り当てない。
         assert_eq!(route_candidate_navigation_key(VK_SPACE.0, true), None);
     }
 
@@ -1607,7 +1526,6 @@ mod tests {
             EditAction::InputChar('i')
         );
 
-        // 通常の英数モードでは一時入力モードを開始しない。
         assert_eq!(
             route_character_input('G', true, InputMode::HalfWidthAlphanumeric, false,),
             EditAction::InputChar('G')
@@ -1687,14 +1605,12 @@ mod tests {
         assert!(!none.has_blocking());
         assert!(none.is_unmodified());
 
-        // Altのみ
         let alt = ModifierKeyState { alt: true, ..none };
 
         assert!(alt.has_non_shift_blocking());
         assert!(alt.has_blocking());
         assert!(!alt.is_unmodified());
 
-        // Shiftのみ
         let shift = ModifierKeyState {
             shift: true,
             ..none
@@ -1704,7 +1620,6 @@ mod tests {
         assert!(shift.has_blocking());
         assert!(!shift.is_unmodified());
 
-        // Alt + Ctrl
         let alt_ctrl = ModifierKeyState {
             alt: true,
             control: true,
@@ -1715,7 +1630,6 @@ mod tests {
         assert!(alt_ctrl.has_blocking());
         assert!(!alt_ctrl.is_unmodified());
 
-        // Alt + Shift
         let alt_shift = ModifierKeyState {
             alt: true,
             shift: true,

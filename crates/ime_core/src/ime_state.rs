@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::InputStyle;
 use crate::composition::Composition;
 use crate::connection_costs::ConnectionCosts;
 use crate::dictionary::Dictionary;
@@ -103,6 +104,7 @@ impl DictionaryConversionState {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ImeState {
     input_mode: InputMode,                                    // 現在の入力モード
+    input_style: InputStyle,                                  // 現在の入力方式
     conversion_mode: Option<InputMode>, // ファンクションキー等による一時変換モード
     dictionary_reading: Option<String>, // 辞書変換前の読み
     dictionary_candidates: Vec<String>, // 辞書変換候補
@@ -121,6 +123,7 @@ impl ImeState {
     pub fn new() -> Self {
         Self {
             input_mode: InputMode::Hiragana,
+            input_style: InputStyle::Romaji,
             conversion_mode: None,
             dictionary_reading: None,
             dictionary_candidates: Vec::new(),
@@ -152,6 +155,24 @@ impl ImeState {
         self.temporary_ascii_input = false;
         self.preserve_composition_text = false;
         self.input_mode = mode;
+    }
+
+    /// 現在の入力方式を取得する。
+    ///
+    /// 戻り値:
+    /// * `InputStyle`: 現在の入力方式
+    pub fn get_input_style(&self) -> InputStyle {
+        self.input_style
+    }
+
+    /// 現在の入力方式を設定する。
+    ///
+    /// 引数:
+    /// * `style`: 新しい入力方式
+    pub fn set_input_style(&mut self, style: InputStyle) {
+        self.last_romaji_fallback_undo = None;
+        self.resolve_pending_input();
+        self.input_style = style;
     }
 
     /// モード切替コマンドを適用する。
@@ -665,12 +686,12 @@ impl ImeState {
     }
 
     /// 空白を文節境界として扱い、空白を直前の変換範囲に保持したまま変換する。
-    /// 
+    ///
     /// 引数
     /// - `converter`: 変換器
     /// - `reading`: 変換対象の読み
     /// - `limit`: 最大候補数
-    /// 
+    ///
     /// 戻り値
     /// * `Vec<KanjiConversionResult>`: 変換結果のリスト
     fn convert_reading_with_spaces(
@@ -1609,7 +1630,6 @@ impl ImeState {
     }
 }
 
-/// テスト
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1618,11 +1638,6 @@ mod tests {
         state.composition.get_content_units().iter().collect()
     }
 
-    // ============================================================
-    // ヘルパー: カーソル位置の一貫性チェック
-    // ============================================================
-
-    // get_cursor_pos() が get_display_text() の文字数を超えないことを確認する
     fn assert_cursor_within_display(state: &ImeState) {
         let display = state.get_display_text();
         let cursor = state.get_cursor_pos();
@@ -1634,10 +1649,6 @@ mod tests {
             display
         );
     }
-
-    // ============================================================
-    // 基本入力
-    // ============================================================
 
     #[test]
     fn test_single_vowel() {
@@ -1669,10 +1680,6 @@ mod tests {
         assert_eq!(composition_to_string(&state), "きゃ");
     }
 
-    // ============================================================
-    // 連続入力
-    // ============================================================
-
     #[test]
     fn test_continuous_input() {
         let mut state = ImeState::new();
@@ -1695,10 +1702,6 @@ mod tests {
         assert_eq!(composition_to_string(&state), "かきくけこ");
     }
 
-    // ============================================================
-    // 促音
-    // ============================================================
-
     #[test]
     fn test_sokuon() {
         let mut state = ImeState::new();
@@ -1720,10 +1723,6 @@ mod tests {
 
         assert_eq!(composition_to_string(&state), "かった");
     }
-
-    // ============================================================
-    // 「ん」
-    // ============================================================
 
     #[test]
     fn test_nn() {
@@ -1758,10 +1757,6 @@ mod tests {
         assert_eq!(composition_to_string(&state), "んあ");
     }
 
-    // ============================================================
-    // ヘボン式
-    // ============================================================
-
     #[test]
     fn test_hebon_style() {
         let mut state = ImeState::new();
@@ -1783,10 +1778,6 @@ mod tests {
 
         assert_eq!(composition_to_string(&state), "ち");
     }
-
-    // ============================================================
-    // 記号
-    // ============================================================
 
     #[test]
     fn test_symbols() {
@@ -1821,10 +1812,6 @@ mod tests {
         assert_eq!(composition_to_string(&state), "・…‥");
     }
 
-    // ============================================================
-    // 小書き文字
-    // ============================================================
-
     #[test]
     fn test_small_kana() {
         let mut state = ImeState::new();
@@ -1835,10 +1822,6 @@ mod tests {
 
         assert_eq!(composition_to_string(&state), "ゃ");
     }
-
-    // ============================================================
-    // Compositionへの反映
-    // ============================================================
 
     #[test]
     fn test_pending_input_does_not_update_composition() {
@@ -1895,10 +1878,6 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 3);
     }
 
-    // ============================================================
-    // 長い入力
-    // ============================================================
-
     #[test]
     fn test_sentence_like_input() {
         let mut state = ImeState::new();
@@ -1909,10 +1888,6 @@ mod tests {
 
         assert_eq!(composition_to_string(&state), "わたしはがくせいです");
     }
-
-    // ============================================================
-    // 無効なローマ字入力
-    // ============================================================
 
     #[test]
     fn test_backspace_after_invalid_romaji_pair_removes_only_pending_char() {
@@ -1950,10 +1925,6 @@ mod tests {
         state.input_char('z');
         assert_eq!(state.input_char('a'), "ｑざ");
     }
-
-    // ============================================================
-    // 入力モード切替
-    // ============================================================
 
     #[test]
     fn test_switch_kana_type_cycles_kana() {
@@ -2012,7 +1983,6 @@ mod tests {
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::FullWidthKatakana));
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
 
-        // カタカナから英数を押すとひらがなに戻る（Mozc の ToggleInputMode と同じ）
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
     }
 
@@ -2034,10 +2004,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // モード別の文字変換
-    // ============================================================
-
     #[test]
     fn test_pending_is_full_width_in_full_width_katakana() {
         let mut state = ImeState::new();
@@ -2055,7 +2021,6 @@ mod tests {
 
         state.input_char('k');
 
-        // 半角カタカナモードは半角英数と同じ見た目になる
         assert_eq!(state.get_display_text(), "k");
     }
 
@@ -2088,22 +2053,18 @@ mod tests {
 
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
 
-        // アルファベット入力
         for ch in "hello".chars() {
             state.input_char(ch);
         }
         assert_eq!(state.get_display_text(), "hello");
 
-        // Backspace
         state.backspace();
         assert_eq!(state.get_display_text(), "hell");
 
-        // カーソル移動と文字削除
         state.move_cursor_left();
         state.delete();
         assert_eq!(state.get_display_text(), "hel");
 
-        // 確定（表示テキストを取り出してクリア）
         let committed = state.get_display_text();
         assert_eq!(committed, "hel");
         state.clear();
@@ -2126,21 +2087,17 @@ mod tests {
     fn test_toggle_alphanumeric_from_all_modes() {
         let mut state = ImeState::new();
 
-        // Hiragana -> HalfWidthAlphanumeric
         state.set_input_mode(InputMode::Hiragana);
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
 
-        // HalfWidthAlphanumeric -> Hiragana
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // HalfWidthKatakana -> Hiragana
         state.set_input_mode(InputMode::HalfWidthKatakana);
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // FullWidthAlphanumeric -> Hiragana
         state.set_input_mode(InputMode::FullWidthAlphanumeric);
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
@@ -2151,11 +2108,9 @@ mod tests {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::Hiragana);
 
-        // 'k' を入力して未変換ローマ字がある状態にする
         state.input_char('k');
         assert!(state.has_pending_input());
 
-        // pendingを全角英字として確定してからモードを切り替える
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert!(!state.has_pending_input());
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
@@ -2176,17 +2131,11 @@ mod tests {
         assert_eq!(state.get_display_text(), "k");
     }
 
-    // ============================================================
-    // カーソル位置 — 半角カタカナの多文字変換
-    // ============================================================
-
-    /// 濁点付きかな(が→ｶﾞ=2文字)のカーソル位置が表示テキスト基準になっているかを検証
     #[test]
     fn test_cursor_pos_half_width_katakana_voiced() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
 
-        // が → ｶﾞ (表示2文字)
         for ch in "ga".chars() {
             state.input_char(ch);
         }
@@ -2204,13 +2153,11 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// 半濁点付きかな(ぱ→ﾊﾟ=2文字)のカーソル位置
     #[test]
     fn test_cursor_pos_half_width_katakana_semi_voiced() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
 
-        // pa → ぱ → ﾊﾟ (表示2文字)
         for ch in "pa".chars() {
             state.input_char(ch);
         }
@@ -2223,13 +2170,11 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// 無声かな(か→ｶ=1文字)のカーソル位置
     #[test]
     fn test_cursor_pos_half_width_katakana_unvoiced() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
 
-        // ka → か → ｶ (表示1文字)
         for ch in "ka".chars() {
             state.input_char(ch);
         }
@@ -2239,13 +2184,11 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// 複数文字入力後のカーソル位置: 濁音と清音の混在
     #[test]
     fn test_cursor_pos_half_width_katakana_mixed() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
 
-        // がか → ｶﾞｶ (表示3文字)
         for ch in "gaka".chars() {
             state.input_char(ch);
         }
@@ -2264,14 +2207,11 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// カーソルを中間に移動したときの表示カーソル位置
     #[test]
     fn test_cursor_pos_half_width_katakana_cursor_in_middle() {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
 
-        // がか → ｶﾞｶ の間でカーソルを左へ1つ移動する
-        // (ソース: が|か) → 表示: ｶﾞ|ｶ → カーソルは表示の2文字目
         for ch in "gaka".chars() {
             state.input_char(ch);
         }
@@ -2281,7 +2221,6 @@ mod tests {
         let cursor = state.get_cursor_pos();
 
         assert_eq!(display, "ｶﾞｶ");
-        // ｶﾞ(2文字) + カーソル + ｶ(1文字)
         assert_eq!(
             cursor, 2,
             "カーソルはｶﾞの後ろ(2)にあるべき、実際: {}",
@@ -2290,7 +2229,6 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// カーソル位置がディスプレイ文字数以内であることを全モードで検証する
     #[test]
     fn test_cursor_always_within_display_all_modes() {
         let modes = [
@@ -2313,7 +2251,6 @@ mod tests {
                     assert_cursor_within_display(&state);
                 }
 
-                // カーソル移動後も範囲内であることを確認
                 state.move_cursor_left();
                 assert_cursor_within_display(&state);
                 state.move_cursor_right();
@@ -2321,10 +2258,6 @@ mod tests {
             }
         }
     }
-
-    // ============================================================
-    // カーソル位置 — ひらがな/全角カタカナ
-    // ============================================================
 
     #[test]
     fn test_cursor_pos_hiragana_tail() {
@@ -2344,7 +2277,6 @@ mod tests {
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::FullWidthKatakana);
 
-        // ga → が → ガ (1文字)
         for ch in "ga".chars() {
             state.input_char(ch);
         }
@@ -2354,11 +2286,6 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    // ============================================================
-    // モード切替 (ToggleAlphanumeric) の網羅的テスト
-    // ============================================================
-
-    /// ひらがなモードでToggleAlphanumericを押すと半角英数になる（Capsキーの動作）
     #[test]
     fn test_toggle_alphanumeric_hiragana_to_half_width() {
         let mut state = ImeState::new();
@@ -2373,7 +2300,6 @@ mod tests {
         );
     }
 
-    /// 半角英数でToggleAlphanumericを押すとひらがなに戻る
     #[test]
     fn test_toggle_alphanumeric_back_to_hiragana() {
         let mut state = ImeState::new();
@@ -2388,7 +2314,6 @@ mod tests {
         );
     }
 
-    /// 全角カタカナでToggleAlphanumericを押すとひらがなに戻る（Mozc準拠）
     #[test]
     fn test_toggle_alphanumeric_from_full_width_katakana() {
         let mut state = ImeState::new();
@@ -2403,7 +2328,6 @@ mod tests {
         );
     }
 
-    /// 半角カタカナでToggleAlphanumericを押すとひらがなに戻る
     #[test]
     fn test_toggle_alphanumeric_from_half_width_katakana() {
         let mut state = ImeState::new();
@@ -2414,7 +2338,6 @@ mod tests {
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
     }
 
-    /// ToggleAlphanumericを繰り返す: Hiragana→AlphaNum→Hiragana→AlphaNum
     #[test]
     fn test_toggle_alphanumeric_repeated() {
         let mut state = ImeState::new();
@@ -2430,11 +2353,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // 半角英数モードの入力内容
-    // ============================================================
-
-    /// 半角英数モードでローマ字を入力するとそのまま半角で入る
     #[test]
     fn test_half_width_alphanumeric_input_is_raw_ascii() {
         let mut state = ImeState::new();
@@ -2453,7 +2371,6 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    /// 半角英数モードで数字・記号が直接入力できる
     #[test]
     fn test_half_width_alphanumeric_input_numbers_and_symbols() {
         let mut state = ImeState::new();
@@ -2467,22 +2384,14 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 9);
     }
 
-    // ============================================================
-    // モード切替後の入力動作
-    // ============================================================
-
-    /// ひらがな→Caps→半角英数モードで入力するとひらがなではなくASCIIが入る
     #[test]
     fn test_input_after_toggle_to_alphanumeric() {
         let mut state = ImeState::new();
 
-        // まずひらがなで入力
         state.input_char('k');
         state.input_char('a');
         assert_eq!(composition_to_string(&state), "か");
 
-        // Capsでモード切替(ひらがな→半角英数)
-        // ※未確定ローマ字がないのでモード切替可能
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
         assert_eq!(
@@ -2491,7 +2400,6 @@ mod tests {
             "切替時にCompositionも半角英数に変換されるべき"
         );
 
-        // 切替後の入力はASCIIになる
         state.input_char('k');
         state.input_char('a');
         assert_eq!(
@@ -2501,7 +2409,6 @@ mod tests {
         );
     }
 
-    /// 半角英数モードで 'n' を単独入力してもローマ字変換されない
     #[test]
     fn test_half_width_alphanumeric_no_romaji_pending() {
         let mut state = ImeState::new();
@@ -2509,7 +2416,6 @@ mod tests {
 
         state.input_char('n');
 
-        // ひらがなモードなら「n」は pending になるが、英数モードでは直接確定
         assert!(
             !state.has_pending_input(),
             "英数モードではpendin入力にならない"
@@ -2517,11 +2423,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "n");
     }
 
-    // ============================================================
-    // 無変換キー（SwitchKanaType）の網羅テスト
-    // ============================================================
-
-    /// 全角英数モードから無変換キーを押すとひらがなに戻る
     #[test]
     fn test_switch_kana_type_from_full_width_alphanumeric_returns_to_hiragana() {
         let mut state = ImeState::new();
@@ -2535,7 +2436,6 @@ mod tests {
         );
     }
 
-    /// かな巡回を2周回しても安定して動作する
     #[test]
     fn test_switch_kana_type_two_full_cycles() {
         let mut state = ImeState::new();
@@ -2560,11 +2460,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // カタカナキー（SetInputMode(FullWidthKatakana)）の全モード遷移
-    // ============================================================
-
-    /// カタカナキーはどのモードからでも全角カタカナに遷移する
     #[test]
     fn test_katakana_command_from_any_mode() {
         let modes = [
@@ -2588,11 +2483,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // 英数キー（ToggleAlphanumeric）の全角英数からの遷移
-    // ============================================================
-
-    /// 全角英数モードでToggleAlphanumericを押すとひらがなに戻る
     #[test]
     fn test_toggle_alphanumeric_from_full_width_alphanumeric() {
         let mut state = ImeState::new();
@@ -2607,16 +2497,10 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // モード切替後の入力内容が正しいモードで変換される
-    // ============================================================
-
-    /// 無変換キーで全角カタカナに切替後、入力が全角カタカナで出る
     #[test]
     fn test_input_after_switch_to_full_width_katakana() {
         let mut state = ImeState::new();
 
-        // 無変換キーで全角カタカナに切替
         state.apply_mode_command(ModeCommand::SwitchKanaType);
         assert_eq!(state.get_input_mode(), InputMode::FullWidthKatakana);
 
@@ -2631,7 +2515,6 @@ mod tests {
         );
     }
 
-    /// 無変換キー2回で半角カタカナに切替後、入力が半角カタカナで出る
     #[test]
     fn test_input_after_switch_to_half_width_katakana() {
         let mut state = ImeState::new();
@@ -2651,7 +2534,6 @@ mod tests {
         );
     }
 
-    /// カタカナキーで全角カタカナに切替後、入力が全角カタカナで出る
     #[test]
     fn test_input_after_katakana_key() {
         let mut state = ImeState::new();
@@ -2669,12 +2551,10 @@ mod tests {
         );
     }
 
-    /// ひらがなキーでひらがなに戻した後、入力がひらがなで出る
     #[test]
     fn test_input_after_hiragana_key_from_katakana() {
         let mut state = ImeState::new();
 
-        // カタカナモードに切替→ひらがなキーで戻す
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::FullWidthKatakana));
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::Hiragana));
 
@@ -2689,42 +2569,31 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // 複合シナリオ：実際のユーザー操作をシミュレート
-    // ============================================================
-
-    /// ひらがな→英数→ひらがな→カタカナ→ひらがな と切替ながら入力する
     #[test]
     fn test_mode_switching_scenario() {
         let mut state = ImeState::new();
 
-        // ひらがなで入力
         for ch in "a".chars() {
             state.input_char(ch);
         }
         assert_eq!(state.get_display_text(), "あ");
 
-        // 英数キーで半角英数に切替 ("あ" → "a")
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         state.input_char('b');
-        // 半角英数モードなので 'a' + 'b' で "ab"
         assert_eq!(state.get_display_text(), "ab");
 
-        // 英数キーでひらがなに戻す ("ab" → ひらがな表示では英字が全角になり "あｂか")
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         for ch in "ka".chars() {
             state.input_char(ch);
         }
         assert_eq!(state.get_display_text(), "あｂか");
 
-        // カタカナキーで全角カタカナに切替 ("あｂか" → "アｂカサ")
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::FullWidthKatakana));
         for ch in "sa".chars() {
             state.input_char(ch);
         }
         assert_eq!(state.get_display_text(), "アｂカサ");
 
-        // ひらがなキーでひらがなに戻す
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::Hiragana));
         for ch in "ta".chars() {
             state.input_char(ch);
@@ -2732,7 +2601,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "あｂかさた");
     }
 
-    /// 半角英数でaaaaと入力してCapsキーを押したらああああになり、再度押すとaaaaに戻る
     #[test]
     fn test_toggle_alphanumeric_aaaa_to_hiragana_and_back() {
         let mut state = ImeState::new();
@@ -2744,18 +2612,15 @@ mod tests {
         assert_eq!(state.get_display_text(), "aaaa");
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
 
-        // Capsキー（ToggleAlphanumeric）を押す → ひらがなモード＆「ああああ」になる
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "ああああ");
 
-        // 再度Capsキーを押す → 半角英数モード＆「aaaa」に戻る
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
         assert_eq!(state.get_display_text(), "aaaa");
     }
 
-    /// ひらがなでああああ（aaaa）と入力してCapsキーを押したらaaaaになり、再度押すとああああに戻る
     #[test]
     fn test_toggle_alphanumeric_hiragana_to_aaaa_and_back() {
         let mut state = ImeState::new();
@@ -2766,18 +2631,15 @@ mod tests {
         }
         assert_eq!(state.get_display_text(), "ああああ");
 
-        // Capsキーを押す → 半角英数モード＆「aaaa」になる
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::HalfWidthAlphanumeric);
         assert_eq!(state.get_display_text(), "aaaa");
 
-        // 再度Capsキーを押す → ひらがなモード＆「ああああ」に戻る
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "ああああ");
     }
 
-    /// カタカナや全角英数からCapsキーを押すとひらがなモードになり、未確定文字列もひらがなになる
     #[test]
     fn test_toggle_alphanumeric_from_katakana_and_full_width() {
         let mut state = ImeState::new();
@@ -2788,32 +2650,23 @@ mod tests {
         }
         assert_eq!(state.get_display_text(), "カ");
 
-        // カタカナからCapsを押すとひらがなモードへ
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "か");
 
-        // 全角カタカナへ切替
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::FullWidthKatakana));
         assert_eq!(state.get_display_text(), "カ");
 
-        // 全角英数へ切替
         state.apply_mode_command(ModeCommand::SetInputMode(InputMode::FullWidthAlphanumeric));
         assert_eq!(state.get_display_text(), "ｋａ");
 
-        // 全角英数からCapsを押すとひらがなモードへ
         state.apply_mode_command(ModeCommand::ToggleAlphanumeric);
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "か");
     }
 
-    // ============================================================
-    // ファンクションキー変換 (convert_composition: F6〜F10)
-    // ============================================================
-
     #[test]
     fn test_convert_composition_f6_to_f10() {
-        // F6: ひらがな「てすと」
         let mut state = ImeState::new();
         for ch in "tesuto".chars() {
             state.input_char(ch);
@@ -2822,7 +2675,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "てすと");
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // F7: 全角カタカナ「テスト」
         let mut state = ImeState::new();
         for ch in "tesuto".chars() {
             state.input_char(ch);
@@ -2831,7 +2683,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "テスト");
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // F8: 半角カタカナ「ﾃｽﾄ」
         let mut state = ImeState::new();
         for ch in "tesuto".chars() {
             state.input_char(ch);
@@ -2840,7 +2691,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "ﾃｽﾄ");
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // F9: 全角英数「ｔｅｓｕｔｏ」
         let mut state = ImeState::new();
         for ch in "tesuto".chars() {
             state.input_char(ch);
@@ -2849,7 +2699,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "ｔｅｓｕｔｏ");
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // F10: 半角英数「tesuto」
         let mut state = ImeState::new();
         for ch in "tesuto".chars() {
             state.input_char(ch);
@@ -2881,7 +2730,6 @@ mod tests {
         state.convert_composition(InputMode::Hiragana);
         assert_eq!(state.get_display_text(), "てすと");
 
-        // ベースの入力モードは変更されていないこと
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
     }
 
@@ -2919,32 +2767,23 @@ mod tests {
         assert_eq!(state.get_display_text(), "");
         assert_eq!(state.get_input_mode(), InputMode::Hiragana);
 
-        // 次の入力はひらがなモードのまま
         state.input_char('a');
         assert_eq!(state.get_display_text(), "あ");
     }
 
-    // ============================================================
-    // スペースキー入力
-    // ============================================================
-
     fn assert_space_for_mode(mode: InputMode, is_shift: bool, expected: &str) {
         let mut state = ImeState::new();
 
-        // 入力状態を初期化し、テスト対象の入力モードを設定する。
         state.clear();
         state.set_input_mode(mode);
 
-        // Spaceを入力する。
         let actual = state.input_space(is_shift);
 
-        // 入力されたスペースを確認する。
         assert_eq!(
             actual, expected,
             "input_space() の戻り値が不正: mode={mode:?}, shift={is_shift}"
         );
 
-        // Compositionの表示内容も確認する。
         assert_eq!(
             state.get_display_text(),
             expected,
@@ -2954,23 +2793,18 @@ mod tests {
 
     #[test]
     fn test_space_input_per_mode() {
-        // ひらがなモード
         assert_space_for_mode(InputMode::Hiragana, false, "　");
         assert_space_for_mode(InputMode::Hiragana, true, " ");
 
-        // 全角カタカナモード
         assert_space_for_mode(InputMode::FullWidthKatakana, false, "　");
         assert_space_for_mode(InputMode::FullWidthKatakana, true, " ");
 
-        // 全角英数モード
         assert_space_for_mode(InputMode::FullWidthAlphanumeric, false, "　");
         assert_space_for_mode(InputMode::FullWidthAlphanumeric, true, " ");
 
-        // 半角カタカナモード
         assert_space_for_mode(InputMode::HalfWidthKatakana, false, " ");
         assert_space_for_mode(InputMode::HalfWidthKatakana, true, "　");
 
-        // 半角英数モード
         assert_space_for_mode(InputMode::HalfWidthAlphanumeric, false, " ");
         assert_space_for_mode(InputMode::HalfWidthAlphanumeric, true, "　");
     }
@@ -3010,19 +2844,16 @@ mod tests {
             state.input_char(ch);
         }
 
-        // 辞書変換を開始する。
         state.input_space(false);
 
         assert!(state.get_dictionary_candidate_index().is_some());
 
-        // 1回目のBackspaceでは変換をキャンセルする。
         state.backspace();
 
         assert_eq!(state.get_display_text(), "にほんご");
         assert_eq!(state.get_dictionary_candidate_index(), None);
         assert!(state.get_dictionary_candidates().is_empty());
 
-        // 2回目のBackspaceでは通常の文字削除を行う。
         state.backspace();
 
         assert_eq!(state.get_display_text(), "にほん");
@@ -3032,29 +2863,22 @@ mod tests {
     fn test_backspace_restores_invalid_romaji_for_correction() {
         let mut state = ImeState::new();
 
-        // 「しん」を入力する。
         for ch in "shinb".chars() {
             state.input_char(ch);
         }
 
-        // 誤った「n」を入力する。
         state.input_char('n');
         assert_eq!(state.get_display_text(), "しんｂｎ");
 
-        // uによって「b」が通常文字として出力され、
-        // 「nu」が「ぬ」に変換される。
         state.input_char('u');
         assert_eq!(state.get_display_text(), "しんｂぬ");
 
-        // 1回目のBackspaceで、uを入力する前の状態に戻る。
         state.backspace();
         assert_eq!(state.get_display_text(), "しんｂｎ");
 
-        // 2回目のBackspaceで誤字のnを削除する。
         state.backspace();
         assert_eq!(state.get_display_text(), "しんｂ");
 
-        // bにuを続けて、正しく「ぶ」に変換される。
         state.input_char('u');
         assert_eq!(state.get_display_text(), "しんぶ");
     }
@@ -3077,21 +2901,18 @@ mod tests {
         let first_surface = state.get_display_text();
         let second_candidate = candidates[1].clone();
 
-        // 次の候補を選択する。
         let selected = state.select_next_dictionary_candidate();
 
         assert_eq!(selected, second_candidate);
         assert_eq!(state.get_dictionary_candidate_index(), Some(1));
         assert_ne!(state.get_display_text(), first_surface);
 
-        // 前の候補へ戻る。
         let selected = state.select_previous_dictionary_candidate();
 
         assert_eq!(selected, candidates[0]);
         assert_eq!(state.get_dictionary_candidate_index(), Some(0));
         assert_eq!(state.get_display_text(), first_surface);
 
-        // 先頭からさらに前へ移動すると末尾へ進む。
         let last_index = candidates.len() - 1;
         let last_candidate = candidates[last_index].clone();
 
@@ -3167,21 +2988,17 @@ mod tests {
     fn test_cancel_dictionary_conversion_restores_reading() {
         let mut state = ImeState::new();
 
-        // 「にほんご」を入力して辞書変換する。
         for ch in "nihongo".chars() {
             state.input_char(ch);
         }
 
         state.input_space(false);
 
-        // 辞書候補を選択していることを確認する。
         assert!(state.get_dictionary_candidate_index().is_some());
         assert!(!state.get_dictionary_candidates().is_empty());
 
-        // Esc相当の処理で変換をキャンセルする。
         state.cancel_dictionary_conversion_and_restore_reading();
 
-        // 元の読みへ戻り、候補選択が終了している。
         assert_eq!(state.get_display_text(), "にほんご");
         assert_eq!(state.get_dictionary_candidate_index(), None);
         assert!(state.get_dictionary_candidates().is_empty());
@@ -3191,8 +3008,6 @@ mod tests {
     fn test_space_without_dictionary_candidate_preserves_reading() {
         let mut state = ImeState::new();
 
-        // 辞書にない長い読みを作る。
-        // 「か」が16回続く読みを使用する。
         for _ in 0..16 {
             state.input_char('k');
             state.input_char('a');
@@ -3202,20 +3017,16 @@ mod tests {
 
         let reading: String = state.composition.get_content_units().iter().collect();
 
-        // テスト対象の読みが辞書に存在しないことを確認する。
         assert!(Dictionary::embedded().lookup(&reading).is_empty());
 
         let before = state.get_display_text();
 
-        // Spaceで変換を試みる。
         state.input_space(false);
 
-        // 候補がない場合、読みも表示文字列も維持する。
         assert_eq!(state.get_display_text(), before);
         assert_eq!(state.get_dictionary_candidate_index(), None);
     }
 
-    /// 文節移動テスト用の候補を作成する。
     fn make_test_candidate(
         surface: &str,
         context_id: u16,
@@ -3245,10 +3056,6 @@ mod tests {
         }
     }
 
-    /// 文節移動テスト用の2文節変換結果を設定する。
-    ///
-    /// 文節1: わたし → 私 / 渡し
-    /// 文節2: は     → は / 派
     fn install_test_dictionary_conversion(state: &mut ImeState) {
         let first_segment = crate::kanji_converter::ConversionSegment {
             reading: "わたし".to_string(),
@@ -3326,7 +3133,6 @@ mod tests {
 
         assert_eq!(state.get_dictionary_candidate_index(), Some(0));
 
-        // 文節の選択対象を移動しても、変換結果全体は変わらない。
         assert_eq!(state.get_display_text(), "私は");
     }
 
@@ -3641,13 +3447,11 @@ mod tests {
         let mut state = ImeState::new();
         install_test_dictionary_conversion(&mut state);
 
-        // 最初の文節より前には移動しない。
         assert!(!state.move_to_previous_dictionary_segment());
         assert_eq!(state.dictionary_segment_index, 0);
 
         assert!(state.move_to_next_dictionary_segment());
 
-        // 最後の文節より後ろには移動しない。
         assert!(!state.move_to_next_dictionary_segment());
         assert_eq!(state.dictionary_segment_index, 1);
 
@@ -3693,17 +3497,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "");
     }
 
-    // ============================================================
-    // 回帰テスト用ヘルパー
-    // ============================================================
-
-    /// ローマ字を入力し、Spaceで辞書変換した状態を取得する。
-    ///
-    /// 引数:
-    /// * romaji: 入力するローマ字
-    ///
-    /// 戻り値:
-    /// * ImeState: 変換操作後の状態
     fn convert_romaji_for_regression(romaji: &str) -> ImeState {
         let mut state = ImeState::new();
 
@@ -3716,11 +3509,6 @@ mod tests {
         state
     }
 
-    // ============================================================
-    // 文章変換の回帰テスト
-    // ============================================================
-
-    /// 実機で変換できた文章が、引き続き期待する結果になることを確認する。
     #[test]
     fn test_sentence_conversion_regression_cases() {
         let cases = [
@@ -3747,7 +3535,6 @@ mod tests {
         }
     }
 
-    /// 代表的な文章でViterbiによる変換結果が取得できることを確認する。
     #[test]
     fn test_sentence_conversion_produces_viterbi_result_regression() {
         let cases = [
@@ -3777,7 +3564,6 @@ mod tests {
         }
     }
 
-    /// 変換前の読みが辞書変換状態に保持されることを確認する。
     #[test]
     fn test_sentence_conversion_preserves_original_reading_regression() {
         let cases = [
@@ -3804,11 +3590,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // 文節解析の回帰テスト
-    // ============================================================
-
-    /// 文節の範囲が元の読みを漏れなく連続して覆っていることを確認する。
     #[test]
     fn test_sentence_conversion_segment_ranges_regression() {
         let cases = [
@@ -3897,7 +3678,6 @@ mod tests {
         }
     }
 
-    /// 各文節の選択候補を連結した結果が、表示文字列と一致することを確認する。
     #[test]
     fn test_sentence_surface_matches_display_regression() {
         let cases = [
@@ -3928,14 +3708,6 @@ mod tests {
         }
     }
 
-    // ============================================================
-    // 同音異義語・候補生成の回帰テスト
-    // ============================================================
-
-    /// 「昨日」が長い文章のどこかの文節候補に含まれることを確認する。
-    ///
-    /// 先頭候補であることは要求しない。
-    /// 候補順位の改善時に既存仕様を誤って固定しないため。
     #[test]
     fn test_kinou_candidate_is_available_in_sentence_regression() {
         let state = convert_romaji_for_regression("kinouhaamedadattakeredokyouhaharedesu");
@@ -3955,7 +3727,6 @@ mod tests {
         assert!(found, "「昨日」を含む候補が存在しない");
     }
 
-    /// 候補を切り替えても、全文字列と文節の選択状態が整合することを確認する。
     #[test]
     fn test_sentence_candidate_navigation_consistency_regression() {
         let mut state = convert_romaji_for_regression("kyouhaiitenkidesu");
@@ -4004,11 +3775,6 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // 変換キャンセルの回帰テスト
-    // ============================================================
-
-    /// Esc相当の処理で元の読みと未変換状態を復元する。
     #[test]
     fn test_escape_cancel_restores_sentence_reading_regression() {
         let cases = [
@@ -4035,7 +3801,6 @@ mod tests {
         }
     }
 
-    /// 変換キャンセル後にもう一度変換できることを確認する。
     #[test]
     fn test_sentence_can_be_converted_again_after_cancel_regression() {
         let mut state = ImeState::new();
@@ -4061,11 +3826,6 @@ mod tests {
         assert_eq!(state.get_display_text(), "日本語を勉強する");
     }
 
-    // ============================================================
-    // Backspace・Delete・カーソル操作の回帰テスト
-    // ============================================================
-
-    /// 未変換ローマ字がある場合、Backspaceでpending入力を削除する。
     #[test]
     fn test_backspace_removes_pending_romaji_regression() {
         let mut state = ImeState::new();
@@ -4125,7 +3885,6 @@ mod tests {
         }
     }
 
-    /// カーソルが文字列の途中にある場合、Backspaceは左側の文字を削除する。
     #[test]
     fn test_backspace_at_middle_of_composition_regression() {
         let mut state = ImeState::new();
@@ -4150,7 +3909,6 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 1);
     }
 
-    /// カーソルが文字列の途中にある場合、Deleteは右側の文字を削除する。
     #[test]
     fn test_delete_at_middle_of_composition_regression() {
         let mut state = ImeState::new();
@@ -4173,7 +3931,6 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 2);
     }
 
-    /// 文字列の先頭で左移動・Backspaceを実行しても状態が壊れないことを確認する。
     #[test]
     fn test_backspace_at_head_is_safe_regression() {
         let mut state = ImeState::new();
@@ -4193,7 +3950,6 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 0);
     }
 
-    /// 文字列の末尾で右移動・Deleteを実行しても状態が壊れないことを確認する。
     #[test]
     fn test_delete_at_tail_is_safe_regression() {
         let mut state = ImeState::new();
@@ -4211,7 +3967,6 @@ mod tests {
         assert_eq!(state.get_cursor_pos(), 3);
     }
 
-    /// 変換をBackspaceでキャンセルした後も入力を続けられることを確認する。
     #[test]
     fn test_input_continues_after_backspace_cancels_conversion_regression() {
         let mut state = ImeState::new();
@@ -4239,11 +3994,6 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // 多様な入力の基本不変条件
-    // ============================================================
-
-    /// さまざまなローマ字入力で表示文字列とカーソル位置が整合することを確認する。
     #[test]
     fn test_cursor_within_display_for_varied_romaji_regression() {
         let inputs = [
@@ -4293,7 +4043,6 @@ mod tests {
         }
     }
 
-    /// 変換を確定・キャンセルした後、次の入力が可能であることを確認する。
     #[test]
     fn test_state_can_be_reused_after_clear_regression() {
         let mut state = convert_romaji_for_regression("nihongo");
@@ -4314,14 +4063,6 @@ mod tests {
         assert_cursor_within_display(&state);
     }
 
-    // ============================================================
-    // Viterbi変換経路の診断
-    // ============================================================
-
-    /// 長文変換について、文節・候補・コスト・選択結果を出力する。
-    ///
-    /// このテストは変換結果を診断するためのものであり、
-    /// 特定の候補が最上位であることは要求しない。
     #[test]
     fn diagnose_kinou_sentence_conversion() {
         let reading = "きのうはあめだったけれどきょうははれです";
@@ -4430,7 +4171,6 @@ mod tests {
             .as_ref()
             .expect("N-best変換結果が存在すること");
 
-        // 複数の変換経路が保持されていること
         assert!(
             conversion.paths.len() > 1,
             "複数の変換経路が保持されていない"
@@ -4446,7 +4186,6 @@ mod tests {
             "表示文字列が最良経路と一致すること"
         );
 
-        // [はった][よいち] という別の文節分割が存在すること
         let has_split_path = conversion.paths.iter().any(|path| {
             path.segments.len() == 2
                 && path.segments[0].reading == "はった"
@@ -4477,31 +4216,25 @@ mod tests {
 
         assert!(segments.len() >= 2);
 
-        // 最初の文節は先頭から始まる。
         assert_eq!(segments[0].0, 0);
 
-        // 各文節の範囲が連続している。
         for pair in segments.windows(2) {
             assert_eq!(pair[0].1, pair[1].0);
         }
 
-        // 最後の文節の終端は表示文字列のUTF-16長と一致する。
         assert_eq!(segments.last().unwrap().1, text.encode_utf16().count());
 
-        // 初期状態では先頭の文節が選択されている。
         assert_eq!(
             segments.iter().position(|(_, _, selected)| *selected),
             Some(0)
         );
 
-        // 次の文節へ移動する。
         assert!(state.move_to_next_dictionary_segment());
 
         let segments = state
             .get_dictionary_display_segments()
             .expect("文節移動後も範囲を取得できるはず");
 
-        // 2番目の文節が選択状態になっている。
         assert_eq!(
             segments.iter().position(|(_, _, selected)| *selected),
             Some(1)

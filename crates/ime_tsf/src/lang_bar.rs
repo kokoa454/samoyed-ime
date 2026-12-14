@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, Interface, PCWSTR, Ref, Result as WinResult, implement, w};
 
-use ime_core::{InputMode, ModeCommand};
+use ime_core::{InputMode, InputStyle, ModeCommand};
 
 use crate::CLSID_SAMOYED_IME;
 use crate::edit_session::EditAction;
@@ -37,26 +37,28 @@ const MENU_ID_FULL_ALPHA: u32 = 4;
 const MENU_ID_HALF_ALPHA: u32 = 5;
 const MENU_ID_IME_OFF: u32 = 6;
 const MENU_ID_SETTINGS: u32 = 7;
+const MENU_ID_INPUT_STYLE_ROMAJI: u32 = 8;
+const MENU_ID_INPUT_STYLE_KANA: u32 = 9;
 
 /// トレイ右クリックメニューの項目
 enum TrayMenuItem {
     Command {
-        id: u32, // メニューID
+        id: u32,             // メニューID
         label: &'static str, // 表示用文字列
-        checked: bool, // チェック状態
+        checked: bool,       // チェック状態
     },
     Separator,
 }
 
 /// トレイ右クリックメニューに表示する項目一覧を生成する。
-/// 
+///
 /// 引数:
 /// * `mode`: 現在の入力モード
 /// * `is_open`: IMEがONかどうか
-/// 
+///
 /// 戻り値:
 /// * `Vec<TrayMenuItem>`: メニュー項目の一覧
-fn tray_menu_items(mode: InputMode, is_open: bool) -> Vec<TrayMenuItem> {
+fn tray_menu_items(mode: InputMode, is_open: bool, input_style: InputStyle) -> Vec<TrayMenuItem> {
     vec![
         TrayMenuItem::Command {
             id: MENU_ID_HIRAGANA,
@@ -91,6 +93,17 @@ fn tray_menu_items(mode: InputMode, is_open: bool) -> Vec<TrayMenuItem> {
         },
         TrayMenuItem::Separator,
         TrayMenuItem::Command {
+            id: MENU_ID_INPUT_STYLE_ROMAJI,
+            label: "ローマ字入力",
+            checked: input_style == InputStyle::Romaji,
+        },
+        TrayMenuItem::Command {
+            id: MENU_ID_INPUT_STYLE_KANA,
+            label: "かな入力",
+            checked: input_style == InputStyle::Kana,
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Command {
             id: MENU_ID_SETTINGS,
             label: "設定...",
             checked: false,
@@ -99,10 +112,10 @@ fn tray_menu_items(mode: InputMode, is_open: bool) -> Vec<TrayMenuItem> {
 }
 
 /// メニューIDから入力モードを取得する。
-/// 
+///
 /// 引数:
 /// * `id`: メニューID
-/// 
+///
 /// 戻り値:
 /// * `Option<InputMode>`: 入力モードが対応する場合は Some(mode), それ以外は None
 fn menu_id_to_input_mode(id: u32) -> Option<InputMode> {
@@ -112,6 +125,21 @@ fn menu_id_to_input_mode(id: u32) -> Option<InputMode> {
         MENU_ID_HALF_KATAKANA => Some(InputMode::HalfWidthKatakana),
         MENU_ID_FULL_ALPHA => Some(InputMode::FullWidthAlphanumeric),
         MENU_ID_HALF_ALPHA => Some(InputMode::HalfWidthAlphanumeric),
+        _ => None,
+    }
+}
+
+/// メニューIDから入力方式を取得する。
+///
+/// 引数:
+/// * `id`: メニューID
+///
+/// 戻り値:
+/// * `Option<InputStyle>`: 入力方式が対応する場合は Some(style), それ以外は None
+fn menu_id_to_input_style(id: u32) -> Option<InputStyle> {
+    match id {
+        MENU_ID_INPUT_STYLE_ROMAJI => Some(InputStyle::Romaji),
+        MENU_ID_INPUT_STYLE_KANA => Some(InputStyle::Kana),
         _ => None,
     }
 }
@@ -160,7 +188,7 @@ impl SamoyedLangBarItem {
     }
 
     /// 現在のフォーカスコンテキストを取得する。
-    /// 
+    ///
     /// 戻り値:
     /// * `Option<ITfContext>`: フォーカスコンテキストが取得できた場合は Some(context), それ以外は None
     fn focused_context(&self) -> Option<ITfContext> {
@@ -198,9 +226,10 @@ impl SamoyedLangBarItem {
     }
 
     /// コンテキストが利用可能ならEditSession経由で操作し、無ければ直接状態を更新する。
-    /// 
+    ///
     /// 引数:
     /// * `is_open`: IMEがONかどうか
+    /// * `input_style`: 現在の入力方式
     /// * `target_mode`: 変更する入力モード（Noneの場合は変更しない）
     /// * `command`: モード変更コマンド（Noneの場合は変更しない）
     fn request_open_or_mode_change(
@@ -246,11 +275,52 @@ impl SamoyedLangBarItem {
         self.update();
     }
 
+    /// 入力方式を変更し、設定ファイルへ保存する。
+    ///
+    /// 引数:
+    /// * `style`: 変更する入力方式
+    fn request_input_style_change(&self, style: InputStyle) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.settings.input_style = style;
+            if let Err(error) = state.settings.save() {
+                log(&format!(
+                    "[SamoyedIME] Could not save settings: {:?}",
+                    error
+                ));
+            }
+        }
+
+        if let Some(context) = self.focused_context() {
+            if SharedState::request_edit_session(
+                self.state.clone(),
+                &context,
+                EditAction::SetInputStyle(style),
+            )
+            .is_ok()
+            {
+                return;
+            }
+        }
+
+        {
+            let mut state = self.state.lock().unwrap();
+            state.ime_state.set_input_style(style);
+        }
+        SharedState::sync_input_mode_compartment(&self.state);
+        self.update();
+    }
+
     /// トレイメニューの選択項目を実行する。
-    /// 
+    ///
     /// 引数:
     /// * `command_id`: 選択されたメニューID
     fn execute_menu_command(&self, command_id: u32) {
+        if let Some(style) = menu_id_to_input_style(command_id) {
+            self.request_input_style_change(style);
+            return;
+        }
+
         if command_id == MENU_ID_SETTINGS {
             launch_settings();
             return;
@@ -353,11 +423,15 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
     /// * `Err(E_POINTER)`: _pt が NULL の場合
     fn OnClick(&self, click: TfLBIClick, pt: &POINT, _prcarea: *const RECT) -> WinResult<()> {
         if click == TF_LBI_CLK_RIGHT {
-            let (mode, is_open) = {
+            let (mode, is_open, input_style) = {
                 let state = self.state.lock().unwrap();
-                (state.ime_state.get_input_mode(), state.is_open)
+                (
+                    state.ime_state.get_input_mode(),
+                    state.is_open,
+                    state.ime_state.get_input_style(),
+                )
             };
-            if let Some(command_id) = show_fallback_popup_menu(*pt, mode, is_open) {
+            if let Some(command_id) = show_fallback_popup_menu(*pt, mode, is_open, input_style) {
                 self.execute_menu_command(command_id);
             }
             return Ok(());
@@ -389,12 +463,16 @@ impl ITfLangBarItemButton_Impl for SamoyedLangBarItem_Impl {
             return Ok(());
         };
 
-        let (mode, is_open) = {
+        let (mode, is_open, input_style) = {
             let state = self.state.lock().unwrap();
-            (state.ime_state.get_input_mode(), state.is_open)
+            (
+                state.ime_state.get_input_mode(),
+                state.is_open,
+                state.ime_state.get_input_style(),
+            )
         };
 
-        for item in tray_menu_items(mode, is_open) {
+        for item in tray_menu_items(mode, is_open, input_style) {
             match item {
                 TrayMenuItem::Command { id, label, checked } => {
                     let flags = if checked { TF_LBMENUF_RADIOCHECKED } else { 0 };
@@ -534,29 +612,40 @@ impl ITfSource_Impl for SamoyedLangBarItem_Impl {
 }
 
 /// ホストがInitMenuではなくOnClick(TF_LBI_CLK_RIGHT)を呼んだ場合のポップアップメニューを表示する。
-/// 
+///
 /// 引数:
 /// * `pt`: メニューを表示する位置（スクリーン座標）
 /// * `mode`: 現在の入力モード
 /// * `is_open`: IMEがONかどうか
-/// 
+/// * `input_style`: 現在の入力方式
+///
 /// 戻り値:
 /// * `Option<u32>`: 選択されたメニューID（キャンセルされた場合は None）
-fn show_fallback_popup_menu(pt: POINT, mode: InputMode, is_open: bool) -> Option<u32> {
+fn show_fallback_popup_menu(
+    pt: POINT,
+    mode: InputMode,
+    is_open: bool,
+    input_style: InputStyle,
+) -> Option<u32> {
     let mut anchor = pt;
     if anchor.x == 0 && anchor.y == 0 {
         let _ = unsafe { GetCursorPos(&mut anchor) };
     }
 
     let menu = unsafe { CreatePopupMenu() }.ok()?;
-    let mut checked_id = None;
-    for item in tray_menu_items(mode, is_open) {
+    let mut checked_mode_id = None;
+    let mut checked_style_id = None;
+    for item in tray_menu_items(mode, is_open, input_style) {
         match item {
             TrayMenuItem::Command { id, label, checked } => {
                 let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
                 let _ = unsafe { AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(wide.as_ptr())) };
-                if checked {
-                    checked_id = Some(id);
+                if checked && (MENU_ID_HIRAGANA..=MENU_ID_IME_OFF).contains(&id) {
+                    checked_mode_id = Some(id);
+                }
+                if checked && (MENU_ID_INPUT_STYLE_ROMAJI..=MENU_ID_INPUT_STYLE_KANA).contains(&id)
+                {
+                    checked_style_id = Some(id);
                 }
             }
             TrayMenuItem::Separator => {
@@ -565,12 +654,18 @@ fn show_fallback_popup_menu(pt: POINT, mode: InputMode, is_open: bool) -> Option
         }
     }
 
-    if let Some(id) = checked_id {
+    if let Some(id) = checked_mode_id {
+        let _ = unsafe {
+            CheckMenuRadioItem(menu, MENU_ID_HIRAGANA, MENU_ID_IME_OFF, id, MF_BYCOMMAND.0)
+        };
+    }
+
+    if let Some(id) = checked_style_id {
         let _ = unsafe {
             CheckMenuRadioItem(
                 menu,
-                MENU_ID_HIRAGANA,
-                MENU_ID_IME_OFF,
+                MENU_ID_INPUT_STYLE_ROMAJI,
+                MENU_ID_INPUT_STYLE_KANA,
                 id,
                 MF_BYCOMMAND.0,
             )
@@ -595,22 +690,20 @@ fn show_fallback_popup_menu(pt: POINT, mode: InputMode, is_open: bool) -> Option
     };
 
     let selected = match owner {
-        Ok(hwnd) => {
-            unsafe {
-                let _ = SetForegroundWindow(hwnd);
-                let result = TrackPopupMenuEx(
-                    menu,
-                    (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
-                    anchor.x,
-                    anchor.y,
-                    hwnd,
-                    None,
-                );
-                let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-                let _ = DestroyWindow(hwnd);
-                result.0
-            }
-        }
+        Ok(hwnd) => unsafe {
+            let _ = SetForegroundWindow(hwnd);
+            let result = TrackPopupMenuEx(
+                menu,
+                (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+                anchor.x,
+                anchor.y,
+                hwnd,
+                None,
+            );
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyWindow(hwnd);
+            result.0
+        },
         Err(_) => 0,
     };
 
@@ -928,20 +1021,21 @@ mod tests {
 
     #[test]
     fn test_tray_menu_items_marks_active_mode_when_open() {
-        let items = tray_menu_items(InputMode::FullWidthKatakana, true);
+        let items = tray_menu_items(InputMode::FullWidthKatakana, true, InputStyle::Romaji);
         let checked_ids: Vec<u32> = items
             .iter()
             .filter_map(|item| match item {
                 TrayMenuItem::Command {
-                    id,
-                    checked: true,
-                    ..
+                    id, checked: true, ..
                 } => Some(*id),
                 _ => None,
             })
             .collect();
 
-        assert_eq!(checked_ids, vec![MENU_ID_FULL_KATAKANA]);
+        assert_eq!(
+            checked_ids,
+            vec![MENU_ID_FULL_KATAKANA, MENU_ID_INPUT_STYLE_ROMAJI]
+        );
         assert!(items.iter().any(|item| matches!(
             item,
             TrayMenuItem::Command {
@@ -954,21 +1048,31 @@ mod tests {
 
     #[test]
     fn test_tray_menu_items_marks_ime_off_when_closed() {
-        let items = tray_menu_items(InputMode::Hiragana, false);
+        let items = tray_menu_items(InputMode::Hiragana, false, InputStyle::Kana);
         let checked_ids: Vec<u32> = items
             .iter()
             .filter_map(|item| match item {
                 TrayMenuItem::Command {
-                    id,
-                    checked: true,
-                    ..
+                    id, checked: true, ..
                 } => Some(*id),
                 _ => None,
             })
             .collect();
 
-        assert_eq!(checked_ids, vec![MENU_ID_IME_OFF]);
-        assert_eq!(menu_id_to_input_mode(MENU_ID_HIRAGANA), Some(InputMode::Hiragana));
+        assert_eq!(checked_ids, vec![MENU_ID_IME_OFF, MENU_ID_INPUT_STYLE_KANA]);
+        assert_eq!(
+            menu_id_to_input_mode(MENU_ID_HIRAGANA),
+            Some(InputMode::Hiragana)
+        );
         assert_eq!(menu_id_to_input_mode(MENU_ID_SETTINGS), None);
+        assert_eq!(
+            menu_id_to_input_style(MENU_ID_INPUT_STYLE_ROMAJI),
+            Some(InputStyle::Romaji)
+        );
+        assert_eq!(
+            menu_id_to_input_style(MENU_ID_INPUT_STYLE_KANA),
+            Some(InputStyle::Kana)
+        );
+        assert_eq!(menu_id_to_input_style(MENU_ID_HIRAGANA), None);
     }
 }
