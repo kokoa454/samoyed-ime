@@ -660,17 +660,6 @@ pub(crate) fn draw_settings_window_content(hdc: HDC, client: RECT, state: &Setti
         },
         rgb(226, 228, 230),
     );
-    fill_rect(
-        hdc,
-        RECT {
-            left: 28,
-            top: 108,
-            right: 64,
-            bottom: 111,
-        },
-        rgb(48, 116, 204),
-    );
-
     let _ = state.logo.draw(hdc, 28, 20, 70, 70);
     draw_text(
         hdc,

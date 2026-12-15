@@ -54,17 +54,6 @@ pub(crate) fn paint_window(window: HWND, state: &mut AppState) {
         },
         rgb(226, 228, 230),
     );
-    fill_rect(
-        hdc,
-        RECT {
-            left: 31,
-            top: 134,
-            right: 68,
-            bottom: 137,
-        },
-        rgb(48, 116, 204),
-    );
-
     let logo_drawn = state.logo.draw(hdc, 31, 23, 86, 86);
     draw_text(
         hdc,
@@ -143,30 +132,6 @@ pub(crate) fn paint_window(window: HWND, state: &mut AppState) {
     let margin = 30;
     let gap = 18;
     let card_width = (client.right - margin * 2 - gap) / 2;
-    draw_text(
-        hdc,
-        "操作",
-        RECT {
-            left: margin,
-            top: 151,
-            right: 67,
-            bottom: 171,
-        },
-        rgb(90, 101, 114),
-        12,
-        FW_BOLD.0 as i32,
-        single_line_text(),
-    );
-    fill_rect(
-        hdc,
-        RECT {
-            left: 73,
-            top: 161,
-            right: client.right - margin,
-            bottom: 162,
-        },
-        rgb(222, 224, 222),
-    );
     let left_card = RECT {
         left: margin,
         top: 180,
