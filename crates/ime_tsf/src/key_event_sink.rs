@@ -1448,52 +1448,60 @@ mod tests {
     }
 
     #[test]
-    fn test_e2e_space_and_shift_space_all_modes() {
+    fn test_space_without_composition_is_committed_and_next_char_starts_fresh() {
         let mut state = ImeState::new();
-        state.input_space(false);
+        assert_eq!(state.input_space(false), "　");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), "　あ");
+        assert_eq!(state.get_display_text(), "あ");
 
         let mut state = ImeState::new();
-        state.input_space(true);
+        assert_eq!(state.input_space(true), " ");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), " あ");
-
-        let mut state = ImeState::new();
-        state.set_input_mode(InputMode::FullWidthKatakana);
-        state.input_space(false);
-        state.input_char('a');
-        assert_eq!(state.get_display_text(), "　ア");
+        assert_eq!(state.get_display_text(), "あ");
 
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::FullWidthKatakana);
-        state.input_space(true);
+        assert_eq!(state.input_space(false), "　");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), " ア");
+        assert_eq!(state.get_display_text(), "ア");
+
+        let mut state = ImeState::new();
+        state.set_input_mode(InputMode::FullWidthKatakana);
+        assert_eq!(state.input_space(true), " ");
+        assert_eq!(state.get_display_text(), "");
+        state.input_char('a');
+        assert_eq!(state.get_display_text(), "ア");
 
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
-        state.input_space(false);
+        assert_eq!(state.input_space(false), " ");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), " ｱ");
+        assert_eq!(state.get_display_text(), "ｱ");
 
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthKatakana);
-        state.input_space(true);
+        assert_eq!(state.input_space(true), "　");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), "　ｱ");
+        assert_eq!(state.get_display_text(), "ｱ");
 
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthAlphanumeric);
-        state.input_space(false);
+        assert_eq!(state.input_space(false), " ");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), " a");
+        assert_eq!(state.get_display_text(), "a");
 
         let mut state = ImeState::new();
         state.set_input_mode(InputMode::HalfWidthAlphanumeric);
-        state.input_space(true);
+        assert_eq!(state.input_space(true), "　");
+        assert_eq!(state.get_display_text(), "");
         state.input_char('a');
-        assert_eq!(state.get_display_text(), "　a");
+        assert_eq!(state.get_display_text(), "a");
     }
 
     #[test]

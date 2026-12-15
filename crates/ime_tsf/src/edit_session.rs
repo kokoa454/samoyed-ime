@@ -14,7 +14,8 @@ use crate::candidate_ui::CandidateListUi;
 use crate::candidate_window;
 use crate::display_attribute::{
     GUID_SAMOYED_DISPLAY_ATTR_CONVERTED, GUID_SAMOYED_DISPLAY_ATTR_INPUT,
-    GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED, clear_display_attribute, set_display_attribute,
+    GUID_SAMOYED_DISPLAY_ATTR_TARGET_CONVERTED, clear_display_attribute,
+    query_display_attribute_atom, register_guid_atom, set_display_attribute,
 };
 use crate::logging::log;
 use crate::mode_indicator;
@@ -256,9 +257,20 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
                 }
 
                 // スペース入力
-                EditAction::InputSpace(is_shift) => self.update_state_and_text(ec, |ime_state| {
-                    ime_state.input_space(*is_shift);
-                }),
+                EditAction::InputSpace(is_shift) => {
+                    let has_active_input = {
+                        let state = self.state.lock().unwrap();
+                        state.ime_state.has_active_input()
+                    };
+
+                    if has_active_input {
+                        self.update_state_and_text(ec, |ime_state| {
+                            ime_state.input_space(*is_shift);
+                        })
+                    } else {
+                        self.insert_committed_space(ec, *is_shift)
+                    }
+                }
 
                 // 前の変換候補へ移動
                 EditAction::MoveCandidatePrevious => self.update_state_and_text(ec, |ime_state| {
@@ -462,19 +474,21 @@ impl SamoyedIMEEditSession {
             }
         }
 
-        // 文字列または文節の選択状態が変化した場合、表示属性を更新する
-        if text_changed || display_attributes_changed {
-            unsafe {
-                self.update_composition_display_attributes(ec, &composition, &next_state);
-            }
-        }
-
         // テキストまたはカーソルが変化した場合にSelectionを更新する
         if text_changed || cursor_changed {
             let cursor_pos_utf16 = Self::cursor_pos_to_utf16(&next_text, next_cursor_pos);
 
             unsafe {
                 Self::update_selection(&self.context, ec, &composition, cursor_pos_utf16)?;
+            }
+        }
+
+        // 文字列または文節の選択状態が変化した場合、表示属性を更新する
+        // Selection更新後に設定することで、末尾文字への属性がSelection変更で
+        // 縮小されるホストでも下線範囲が保持される
+        if text_changed || display_attributes_changed {
+            unsafe {
+                self.update_composition_display_attributes(ec, &composition, &next_state);
             }
         }
 
@@ -533,6 +547,56 @@ impl SamoyedIMEEditSession {
             }
         };
 
+        // Composition範囲の実テキスト量を記録する
+        let mut range_buffer = [0u16; 512];
+        let mut range_text_len = 0u32;
+        match unsafe { range.GetText(ec, 0, &mut range_buffer, &mut range_text_len) } {
+            Ok(()) => {
+                let copied = (range_text_len as usize).min(range_buffer.len());
+                log(&format!(
+                    "[SamoyedIME] Composition range text: len_utf16={}, text='{}'",
+                    range_text_len,
+                    String::from_utf16_lossy(&range_buffer[..copied])
+                ));
+            }
+            Err(error) => {
+                log(&format!(
+                    "[SamoyedIME] Failed to get composition range text: {:?}",
+                    error
+                ));
+            }
+        }
+
+        // 末尾スペースを含む場合はホストウィンドウを記録する
+        let display_text_for_host = ime_state.get_display_text();
+        if display_text_for_host.ends_with([' ', '\u{3000}']) {
+            let foreground =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            let mut class_buffer = [0u16; 256];
+            let class_len = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetClassNameW(
+                    foreground,
+                    &mut class_buffer,
+                )
+            };
+            let mut title_buffer = [0u16; 256];
+            let title_len = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                    foreground,
+                    &mut title_buffer,
+                )
+            };
+            log(&format!(
+                "[SamoyedIME] HostWindow: class='{}', title='{}'",
+                String::from_utf16_lossy(
+                    &class_buffer[..(class_len.max(0) as usize).min(class_buffer.len())]
+                ),
+                String::from_utf16_lossy(
+                    &title_buffer[..(title_len.max(0) as usize).min(title_buffer.len())]
+                )
+            ));
+        }
+
         // 古い表示属性をすべて削除する。
         if let Err(error) = clear_display_attribute(&self.context, ec, &range) {
             log(&format!(
@@ -541,6 +605,8 @@ impl SamoyedIMEEditSession {
             ));
             return;
         }
+
+        let full_len_utf16 = ime_state.get_display_text().encode_utf16().count();
 
         // 辞書変換中でなければComposition全体を点線にする。
         let Some(segments) = ime_state
@@ -553,6 +619,29 @@ impl SamoyedIMEEditSession {
                 log(&format!(
                     "[SamoyedIME] Failed to set input display attribute: {:?}",
                     error
+                ));
+            }
+
+            // 末尾文字の範囲へ表示属性が保存されたかどうかを確認する
+            if full_len_utf16 > 0 {
+                let expected_atom = register_guid_atom(&GUID_SAMOYED_DISPLAY_ATTR_INPUT)
+                    .map(|atom| atom as i32)
+                    .unwrap_or(-1);
+                let last_start = full_len_utf16 - 1;
+                let last_atom = match unsafe {
+                    Self::create_composition_subrange(&range, ec, last_start, full_len_utf16)
+                } {
+                    Ok(Some(last_range)) => {
+                        query_display_attribute_atom(&self.context, ec, &last_range)
+                            .map(|atom| format!("{:?}", atom))
+                            .unwrap_or_else(|error| format!("Err({:?})", error))
+                    }
+                    Ok(None) => "no-range".to_string(),
+                    Err(error) => format!("Err({:?})", error),
+                };
+                log(&format!(
+                    "[SamoyedIME] DisplayAttrCheckAfterSet: expected_atom={}, last_char_atom={}",
+                    expected_atom, last_atom
                 ));
             }
 
@@ -771,6 +860,27 @@ impl SamoyedIMEEditSession {
         Ok(())
     }
 
+    /// 表示用のCompositionテキストをUTF-16へ変換する。
+    ///
+    /// 末尾スペースで終わる場合、ホストによっては末尾スペースの下線が
+    /// 描画されないため、空白として扱われない不可視の結合文字（結合用ゼロ幅文字）を
+    /// 末尾へ付加して末尾スペースを行末の空白ではなく通常の文字として扱わせる。
+    ///
+    /// 引数
+    /// * `text`: 未確定文字列
+    ///
+    /// 戻り値
+    /// * `Vec<u16>`: 表示用UTF-16文字列
+    fn display_utf16_text(text: &str) -> Vec<u16> {
+        let mut utf16_text: Vec<u16> = text.encode_utf16().collect();
+
+        if text.ends_with([' ', '\u{3000}']) {
+            utf16_text.push(0x034F);
+        }
+
+        utf16_text
+    }
+
     /// Compositionを開始する。
     ///
     /// 引数
@@ -808,7 +918,7 @@ impl SamoyedIMEEditSession {
         log("[SamoyedIME] StartComposition succeeded");
 
         // 初期テキストを書き込む
-        let utf16_text: Vec<u16> = text.encode_utf16().collect();
+        let utf16_text = Self::display_utf16_text(text);
 
         let composition_range = unsafe { composition.GetRange()? };
 
@@ -845,7 +955,7 @@ impl SamoyedIMEEditSession {
         composition: &ITfComposition,
         text: &str,
     ) -> WinResult<()> {
-        let utf16_text: Vec<u16> = text.encode_utf16().collect();
+        let utf16_text = Self::display_utf16_text(text);
 
         let range = unsafe { composition.GetRange()? };
 
@@ -947,6 +1057,61 @@ impl SamoyedIMEEditSession {
         text.chars().take(cursor_pos).map(char::len_utf16).sum()
     }
 
+    /// 未確定文字列が無い場合にスペースを確定文字列として挿入する。
+    ///
+    /// 引数
+    /// * `ec`: EditContext
+    /// * `is_shift`: Shiftキーが押下されているかどうか
+    ///
+    /// 戻り値
+    /// * `Ok(())`: 成功した場合
+    /// * `Err(_)`: 失敗した場合
+    unsafe fn insert_committed_space(&self, ec: u32, is_shift: bool) -> WinResult<()> {
+        let space_text = {
+            let mut state = self.state.lock().unwrap();
+            state.ime_state.input_space(is_shift)
+        };
+
+        if space_text.is_empty() {
+            return Ok(());
+        }
+
+        let utf16_text: Vec<u16> = space_text.encode_utf16().collect();
+
+        let insert_at_selection: windows::Win32::UI::TextServices::ITfInsertAtSelection =
+            self.context.cast()?;
+
+        // InsertTextAtSelection(QUERYONLY)で挿入位置の範囲を取得し、SetTextで確定文字列を挿入する
+        let range = unsafe {
+            insert_at_selection.InsertTextAtSelection(
+                ec,
+                windows::Win32::UI::TextServices::TF_IAS_QUERYONLY,
+                &[],
+            )?
+        };
+
+        log("[SamoyedIME] Inserting committed space via SetText");
+
+        unsafe {
+            range.SetText(ec, 0, &utf16_text)?;
+        };
+
+        // 挿入したスペースの直後へ選択範囲を折り畳む
+        let cursor_range = unsafe { range.Clone()? };
+        unsafe { cursor_range.Collapse(ec, TF_ANCHOR_END)? };
+
+        let selection = TF_SELECTION {
+            range: ManuallyDrop::new(Some(cursor_range)),
+            style: Default::default(),
+        };
+
+        unsafe { self.context.SetSelection(ec, &[selection])? };
+
+        log("[SamoyedIME] Committed space inserted without Composition");
+
+        Ok(())
+    }
+
     /// テキストを確定する。
     ///
     /// 引数
@@ -969,9 +1134,33 @@ impl SamoyedIMEEditSession {
         };
 
         if let Some(composition) = composition {
+            // 確定前に表示用に付加した不可視文字を除いた実テキストへ戻す
+            let (committed_text, cursor_pos) = {
+                let state = self.state.lock().unwrap();
+                (
+                    state.ime_state.get_display_text(),
+                    state.ime_state.get_cursor_pos(),
+                )
+            };
+            let committed_utf16: Vec<u16> = committed_text.encode_utf16().collect();
+
             unsafe {
                 if let Ok(range) = composition.GetRange() {
                     let _ = clear_display_attribute(&self.context, ec, &range);
+
+                    // 不可視文字が付加されている場合だけ置換し、カーソル位置を復元する
+                    // 置換だけではホスト側の選択位置が先頭へ戻ってしまうため
+                    if committed_text.ends_with([' ', '\u{3000}']) {
+                        let _ = range.SetText(ec, 0, &committed_utf16);
+                        let cursor_pos_utf16 =
+                            Self::cursor_pos_to_utf16(&committed_text, cursor_pos);
+                        let _ = Self::update_selection(
+                            &self.context,
+                            ec,
+                            &composition,
+                            cursor_pos_utf16,
+                        );
+                    }
                 }
                 composition.EndComposition(ec)?;
             }

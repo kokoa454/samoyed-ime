@@ -425,3 +425,43 @@ pub fn clear_display_attribute(context: &ITfContext, ec: u32, range: &ITfRange) 
     log("[SamoyedIME] Cleared display attribute");
     Ok(())
 }
+
+/// 指定したGUIDをGUIDアトムへ変換する。
+///
+/// 引数:
+/// * `attr_guid`: Attribute GUID
+///
+/// 戻り値:
+/// * `Ok(u32)`: GUIDアトム
+/// * `Err(E_FAIL)`: 失敗した場合
+pub fn register_guid_atom(attr_guid: &GUID) -> WinResult<u32> {
+    let category_mgr: ITfCategoryMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
+    unsafe { category_mgr.RegisterGUID(attr_guid) }
+}
+
+/// CompositionのRangeに設定されている表示属性のGUIDアトムを取得する。
+///
+/// 引数:
+/// * `context`: Context
+/// * `ec`: EditContext
+/// * `range`: Range
+///
+/// 戻り値:
+/// * `Ok(Some(i32))`: 設定されているGUIDアトム
+/// * `Ok(None)`: 表示属性が設定されていない場合
+/// * `Err(E_FAIL)`: 失敗した場合
+pub fn query_display_attribute_atom(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+) -> WinResult<Option<i32>> {
+    let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
+    let var = unsafe { property.GetValue(ec, range)? };
+
+    if unsafe { var.Anonymous.Anonymous.vt } == VT_I4 {
+        Ok(Some(unsafe { var.Anonymous.Anonymous.Anonymous.lVal }))
+    } else {
+        Ok(None)
+    }
+}

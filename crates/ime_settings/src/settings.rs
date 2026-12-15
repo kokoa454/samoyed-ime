@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, SetWindowTheme};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -483,6 +483,9 @@ pub(crate) unsafe fn create_settings_controls(
             Some(WPARAM(state.label_font.0 as usize)),
             Some(LPARAM(1)),
         );
+
+        // テーマ適用時はWM_CTLCOLORSTATICの戻り値が無視され、背景が灰色になるためテーマを無効化する
+        let _ = SetWindowTheme(state.kana_layout_label, w!(""), w!(""));
     }
     state.kana_layout_combo = unsafe {
         create_settings_control(

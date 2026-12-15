@@ -541,6 +541,7 @@ impl ImeState {
     /// - 半角カタカナ / 半角英数: 半角スペース
     ///
     /// Shiftあり時は全角/半角が反転する。
+    /// 未確定文字列が無い場合はコンポジションへ挿入せず、スペース文字列だけを返す。
     ///
     /// 引数
     /// * `is_shift`: Shiftキーが押下されているかどうか
@@ -553,7 +554,9 @@ impl ImeState {
         // 一時英字入力中のSpaceは半角スペースを入力して、かな入力へ戻す
         if self.temporary_ascii_input {
             self.temporary_ascii_input = false;
-            self.composition.insert(' ');
+            if self.has_composition() {
+                self.composition.insert(' ');
+            }
 
             return " ".to_string();
         }
@@ -681,6 +684,12 @@ impl ImeState {
         } else {
             HALF_WIDTH_SPACE
         };
+
+        // 未確定文字列が無い場合はコンポジションへ挿入しない
+        if !self.has_composition() {
+            return ch.to_string();
+        }
+
         self.composition.insert(ch);
         ch.to_string()
     }
@@ -2786,8 +2795,8 @@ mod tests {
 
         assert_eq!(
             state.get_display_text(),
-            expected,
-            "表示文字列が不正: mode={mode:?}, shift={is_shift}"
+            "",
+            "未確定文字列が無い場合はコンポジションへ挿入しないこと: mode={mode:?}, shift={is_shift}"
         );
     }
 
