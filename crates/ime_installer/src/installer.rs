@@ -24,12 +24,12 @@ use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IsDialogMessageW, KillTimer, LoadCursorW, PostQuitMessage,
-    RegisterClassW, SW_SHOWNORMAL, SendMessageW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_NCCREATE,
-    WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    BS_OWNERDRAW, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IsDialogMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW,
+    SW_SHOWNORMAL, SendMessageW, SetWindowLongPtrW, ShowWindow, TranslateMessage, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_NCCREATE, WM_PAINT,
+    WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, Result as WinResult, w};
@@ -166,14 +166,15 @@ pub(crate) fn run() -> WinResult<()> {
         .join(".samoyed-ime-install.json");
     let mut state = Box::new(AppState::new(marker.is_file(), logo));
     let state_pointer = (&mut *state) as *mut AppState;
+    let (window_x, window_y) = centered_window_position(WINDOW_WIDTH, WINDOW_HEIGHT);
     let window = unsafe {
         CreateWindowExW(
             Default::default(),
             class_name,
             w!("Samoyed IME インストーラー"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            window_x,
+            window_y,
             WINDOW_WIDTH,
             WINDOW_HEIGHT,
             None,

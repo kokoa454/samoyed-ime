@@ -17,16 +17,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, SetWindowTheme};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_OWNERDRAW, CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW,
-    MB_ICONWARNING, MB_YESNO, MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
-    SW_SHOWNORMAL, SendMessageW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MEASUREITEM, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER,
-    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    BS_OWNERDRAW, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MB_ICONWARNING, MB_YESNO,
+    MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MEASUREITEM,
+    WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, Result as WinResult, w};
 
@@ -115,14 +114,16 @@ pub fn run_settings() -> WinResult<()> {
         label_font: HFONT::default(),
     });
     let state_pointer = (&mut *state) as *mut SettingsState;
+    let (window_x, window_y) =
+        centered_window_position(SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT);
     let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(WS_EX_LAYERED_STYLE),
             class_name,
             w!("Samoyed IME 設定"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            window_x,
+            window_y,
             SETTINGS_WINDOW_WIDTH,
             SETTINGS_WINDOW_HEIGHT,
             None,

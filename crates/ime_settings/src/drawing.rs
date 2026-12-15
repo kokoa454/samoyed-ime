@@ -14,7 +14,37 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 use windows::core::{Result as WinResult, w};
+
+/// 指定したサイズのウィンドウを画面中央へ配置する左上座標を取得する。
+///
+/// 引数:
+/// * `width`: ウィンドウ幅
+/// * `height`: ウィンドウ高さ
+///
+/// 戻り値:
+/// * `(i32, i32)`: ウィンドウ左上座標
+pub fn centered_window_position(width: i32, height: i32) -> (i32, i32) {
+    let mut work_area = RECT::default();
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut work_area as *mut RECT).cast::<c_void>()),
+            Default::default(),
+        )
+    };
+
+    if result.is_err() {
+        return (0, 0);
+    }
+
+    let x = work_area.left + ((work_area.right - work_area.left - width) / 2).max(0);
+    let y = work_area.top + ((work_area.bottom - work_area.top - height) / 2).max(0);
+
+    (x, y)
+}
 
 #[repr(C)]
 /// GDI+ の初期化情報を表す構造体
