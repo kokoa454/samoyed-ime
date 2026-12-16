@@ -1,5 +1,6 @@
 $registrationSource = @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 public static class SamoyedUserTsf
@@ -244,6 +245,131 @@ public static class SamoyedUserTsf
         finally
         {
             Marshal.FinalReleaseComObject(categoryManager);
+            Marshal.FinalReleaseComObject(profileManager);
+        }
+    }
+
+    public static bool ActivateFallbackProfile(string clsidText, string profileText, ushort langId)
+    {
+        Guid ownClsid = new Guid(clsidText);
+        Guid ownProfile = new Guid(profileText);
+        Guid[] preferredClsids = {
+            new Guid("D5A86FD5-5308-47EA-AD16-9C4EB160EC3C"),
+            new Guid("E7EA138E-69F8-11D5-A3C7-00C04F79E5E3")
+        };
+        ITfInputProcessorProfileMgr profileManager = CreateCom<ITfInputProcessorProfileMgr>(ProfilesClsid);
+
+        try
+        {
+            List<TfInputProcessorProfile> preferred = new List<TfInputProcessorProfile>();
+            List<TfInputProcessorProfile> others = new List<TfInputProcessorProfile>();
+            bool foundOwn = false;
+            uint ownProfileType = 0;
+
+            IEnumTfInputProcessorProfiles profiles;
+            Check(profileManager.EnumProfiles(langId, out profiles), "EnumProfiles");
+
+            try
+            {
+                while (true)
+                {
+                    TfInputProcessorProfile current;
+                    uint fetched;
+                    int hr = profiles.Next(1, out current, out fetched);
+                    if (hr == 1 && fetched == 0)
+                    {
+                        break;
+                    }
+                    Check(hr, "EnumProfiles::Next");
+                    if (fetched != 1)
+                    {
+                        throw new COMException("EnumProfiles::Next returned no profile.", unchecked((int)0x8000FFFF));
+                    }
+
+                    if (current.clsid == ownClsid && current.profile == ownProfile)
+                    {
+                        foundOwn = true;
+                        ownProfileType = current.profileType;
+                        continue;
+                    }
+
+                    bool isPreferred = false;
+                    foreach (Guid preferredClsid in preferredClsids)
+                    {
+                        if (current.clsid == preferredClsid)
+                        {
+                            isPreferred = true;
+                            break;
+                        }
+                    }
+
+                    if (isPreferred)
+                    {
+                        preferred.Add(current);
+                    }
+                    else
+                    {
+                        others.Add(current);
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(profiles);
+            }
+
+            if (foundOwn)
+            {
+                profileManager.DeactivateProfile(
+                    ownProfileType,
+                    langId,
+                    ref ownClsid,
+                    ref ownProfile,
+                    IntPtr.Zero,
+                    0
+                );
+            }
+
+            foreach (TfInputProcessorProfile candidate in preferred)
+            {
+                Guid candidateClsid = candidate.clsid;
+                Guid candidateProfile = candidate.profile;
+                int hr = profileManager.ActivateProfile(
+                    candidate.profileType,
+                    langId,
+                    ref candidateClsid,
+                    ref candidateProfile,
+                    IntPtr.Zero,
+                    0
+                );
+                if (hr >= 0)
+                {
+                    return true;
+                }
+            }
+
+            foreach (TfInputProcessorProfile candidate in others)
+            {
+                Guid candidateClsid = candidate.clsid;
+                Guid candidateProfile = candidate.profile;
+                int hr = profileManager.ActivateProfile(
+                    candidate.profileType,
+                    langId,
+                    ref candidateClsid,
+                    ref candidateProfile,
+                    IntPtr.Zero,
+                    0
+                );
+                if (hr >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
             Marshal.FinalReleaseComObject(profileManager);
         }
     }

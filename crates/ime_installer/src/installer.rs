@@ -349,7 +349,7 @@ pub(crate) fn finish_operation(window: HWND, state: &mut AppState) {
         unsafe {
             let _ = UpdateWindow(window);
         }
-        show_completion_dialog(Some(window), result.operation);
+        show_completion_dialog(Some(window), result.operation, &result.details);
         state.progress_target = 0;
         state.progress_value = 0.0;
         state.progress_phase = None;

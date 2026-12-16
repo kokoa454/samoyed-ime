@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self};
 use std::thread;
@@ -11,7 +11,10 @@ use crate::constants::*;
 use crate::message_box::*;
 use ime_settings::assets::machine_install_root;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, KillTimer, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer,
+    WM_SETTINGCHANGE,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 /// 実行タイプ
@@ -169,6 +172,7 @@ pub(crate) struct Invocation {
     pub(crate) dll: Option<PathBuf>, // バンドルされた DLL のパス (存在する場合)
     pub(crate) settings_app: Option<PathBuf>, // 設定画面用実行ファイルのパス (存在する場合)
     pub(crate) tsf_module: Option<PathBuf>, // 現在の TSF 登録ヘルパー (必要な場合)
+    pub(crate) fallback_script: Option<PathBuf>, // フォールバックIME切替ヘルパー (必要な場合)
 }
 
 /// 操作に応じた Invocation を取得する。
@@ -186,12 +190,13 @@ pub(crate) fn operation_invocation(operation: Operation) -> Result<Invocation, S
             if !install_root.join(".samoyed-ime-install.json").is_file() {
                 return Err("Samoyed IME はこのPCにインストールされていません。".to_string());
             }
-            let (script, tsf_module) = discover_uninstall_assets()?;
+            let (script, tsf_module, fallback_script) = discover_uninstall_assets()?;
             Ok(Invocation {
                 script,
                 dll: None,
                 settings_app: None,
                 tsf_module: Some(tsf_module),
+                fallback_script,
             })
         }
     }
@@ -200,8 +205,8 @@ pub(crate) fn operation_invocation(operation: Operation) -> Result<Invocation, S
 /// アンインストールに必要なファイルを探索する。
 ///
 /// 戻り値:
-/// * `Result<(PathBuf, PathBuf), String>`: 成功した場合は Ok((script, tsf_module)), 失敗した場合は Err(error)
-pub(crate) fn discover_uninstall_assets() -> Result<(PathBuf, PathBuf), String> {
+/// * `Result<(PathBuf, PathBuf, Option<PathBuf>), String>`: 成功した場合は Ok((script, tsf_module, fallback_script)), 失敗した場合は Err(error)
+pub(crate) fn discover_uninstall_assets() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
     let executable_dir = std::env::current_exe()
         .map_err(|error| format!("EXE の場所を取得できません: {error}"))?
         .parent()
@@ -210,21 +215,23 @@ pub(crate) fn discover_uninstall_assets() -> Result<(PathBuf, PathBuf), String> 
     let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
-    let mut candidates = Vec::new();
+    let mut candidates = vec![
+        executable_dir.join("scripts"),
+        executable_dir.clone(),
+        repository_root.join("scripts"),
+    ];
     if let Some(install_root) = machine_install_root() {
         candidates.push(install_root);
     }
-    candidates.extend([
-        executable_dir.join("scripts"),
-        executable_dir,
-        repository_root.join("scripts"),
-    ]);
 
     for script_dir in candidates {
         let script = script_dir.join("uninstall_user.ps1");
         let tsf_module = script_dir.join("user_tsf.psm1");
         if script.is_file() && tsf_module.is_file() {
-            return Ok((script, tsf_module));
+            let fallback_script = script_dir.join("activate_fallback.ps1");
+            let fallback_script = fallback_script.is_file().then_some(fallback_script);
+
+            return Ok((script, tsf_module, fallback_script));
         }
     }
 
@@ -271,6 +278,7 @@ pub(crate) fn discover_install_assets() -> Result<Invocation, String> {
             "samoyed-ime.png",
             "user_tsf.psm1",
             "uninstall_user.ps1",
+            "activate_fallback.ps1",
         ] {
             if !script_dir.join(required).is_file() {
                 return Err(format!(
@@ -301,6 +309,7 @@ pub(crate) fn discover_install_assets() -> Result<Invocation, String> {
             dll,
             settings_app,
             tsf_module: None,
+            fallback_script: None,
         });
     }
 
@@ -323,6 +332,15 @@ pub(crate) fn run_powershell(
     invocation: Invocation,
     window_value: isize,
 ) -> OperationResult {
+    let fallback_activated = if operation == Operation::Uninstall {
+        activate_fallback_profile(
+            invocation.fallback_script.as_deref(),
+            invocation.tsf_module.as_deref(),
+        )
+    } else {
+        true
+    };
+
     let executable = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .map(|root| {
@@ -364,13 +382,393 @@ pub(crate) fn run_powershell(
         .map(|output| output_result(operation, output));
 
     match result {
-        Ok(result) => result,
+        Ok(mut result) => {
+            if operation == Operation::Uninstall && result.success {
+                // 入力方式変更を全プロセスに通知（既存スレッドへの即時反映はされないが標準手順）
+                unsafe {
+                    let _ = SendMessageTimeoutW(
+                        HWND_BROADCAST,
+                        WM_SETTINGCHANGE,
+                        WPARAM(0),
+                        LPARAM(0),
+                        SMTO_ABORTIFHUNG,
+                        1000,
+                        None,
+                    );
+                }
+            }
+            if operation == Operation::Uninstall && result.success && !fallback_activated {
+                if !result.details.is_empty() {
+                    result.details.push_str("\n");
+                }
+                result.details.push_str("Win+Space");
+            }
+            result
+        }
         Err(details) => OperationResult {
             operation,
             success: false,
             details,
         },
     }
+}
+
+/// 非昇格のユーザーセッションでフォールバックIMEを有効化する。
+///
+/// 引数:
+/// * `fallback_script`: フォールバックIME切替ヘルパーのパス
+/// * `tsf_module`: TSF登録ヘルパーのパス
+///
+/// 戻り値:
+/// * `bool`: フォールバックIMEを有効化できたかどうか
+pub(crate) fn activate_fallback_profile(
+    fallback_script: Option<&Path>,
+    tsf_module: Option<&Path>,
+) -> bool {
+    let Some(fallback_script) = fallback_script else {
+        return false;
+    };
+
+    let Some(system_root) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
+        return false;
+    };
+    let powershell = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !powershell.is_file() {
+        return false;
+    }
+
+    if run_deelevated_powershell(&powershell, fallback_script, tsf_module) {
+        return true;
+    }
+
+    run_fallback_via_runas(&system_root, &powershell, fallback_script, tsf_module)
+}
+
+/// 非昇格トークンで PowerShell ヘルパーを実行する。
+///
+/// 引数:
+/// * `powershell`: PowerShell のパス
+/// * `fallback_script`: フォールバックIME切替ヘルパーのパス
+/// * `tsf_module`: TSF登録ヘルパーのパス
+///
+/// 戻り値:
+/// * `bool`: ヘルパーが終了コード 0 を返したかどうか
+pub(crate) fn run_deelevated_powershell(
+    powershell: &Path,
+    fallback_script: &Path,
+    tsf_module: Option<&Path>,
+) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, LUA_TOKEN,
+        SecurityIdentification, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_QUERY, TokenPrimary,
+    };
+    use windows::Win32::System::Threading::{
+        CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+        PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    };
+    use windows::core::PWSTR;
+
+    const TOKEN_DUPLICATE_ACCESS: u32 = 0x0002;
+    const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+
+    let mut raw_token = HANDLE::default();
+    let mut token = HANDLE::default();
+
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ACCESS_MASK(TOKEN_DUPLICATE_ACCESS) | TOKEN_QUERY,
+            &mut raw_token,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+
+    let mut restricted_token = HANDLE::default();
+    if unsafe {
+        CreateRestrictedToken(
+            raw_token,
+            LUA_TOKEN | DISABLE_MAX_PRIVILEGE,
+            None,
+            None,
+            None,
+            &mut restricted_token,
+        )
+    }
+    .is_ok()
+    {
+        if token_integrity_rid(restricted_token) == Some(SECURITY_MANDATORY_MEDIUM_RID)
+            || set_token_medium_integrity(restricted_token)
+        {
+            token = restricted_token;
+        } else {
+            unsafe {
+                let _ = CloseHandle(restricted_token);
+            }
+        }
+    }
+
+    if token.is_invalid() {
+        let mut duplicated_token = HANDLE::default();
+        if unsafe {
+            DuplicateTokenEx(
+                raw_token,
+                TOKEN_ASSIGN_PRIMARY
+                    | TOKEN_QUERY
+                    | TOKEN_ADJUST_PRIVILEGES
+                    | TOKEN_ADJUST_DEFAULT
+                    | TOKEN_ACCESS_MASK(TOKEN_DUPLICATE_ACCESS),
+                None,
+                SecurityIdentification,
+                TokenPrimary,
+                &mut duplicated_token,
+            )
+        }
+        .is_ok()
+        {
+            let _ = set_token_medium_integrity(duplicated_token);
+            token = duplicated_token;
+        }
+    }
+
+    let result = !token.is_invalid()
+        && unsafe {
+            let mut command_line: Vec<u16> = format!(
+                "\"{}\" -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                powershell.display(),
+                fallback_script.display()
+            )
+            .encode_utf16()
+            .collect();
+            if let Some(tsf_module) = tsf_module {
+                command_line
+                    .extend(format!(" -TsfModulePath \"{}\"", tsf_module.display()).encode_utf16());
+            }
+            command_line.push(0);
+
+            let nul = nul_handle();
+            let mut startup_info = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            if let Some(handle) = nul {
+                startup_info.dwFlags = windows::Win32::System::Threading::STARTF_USESTDHANDLES;
+                startup_info.hStdInput = handle;
+                startup_info.hStdOutput = handle;
+                startup_info.hStdError = handle;
+            }
+            let mut process_info: PROCESS_INFORMATION = std::mem::zeroed();
+
+            let created = CreateProcessAsUserW(
+                Some(token),
+                windows::core::PCWSTR::null(),
+                Some(PWSTR(command_line.as_mut_ptr())),
+                None,
+                None,
+                nul.is_some(),
+                windows::Win32::System::Threading::CREATE_NO_WINDOW,
+                None,
+                windows::core::PCWSTR::null(),
+                &startup_info,
+                &mut process_info,
+            )
+            .is_ok();
+
+            if let Some(handle) = nul {
+                let _ = CloseHandle(handle);
+            }
+
+            let succeeded = created && {
+                let _ = WaitForSingleObject(process_info.hProcess, 0xFFFF_FFFF);
+                let mut exit_code = 0u32;
+                let code_ready = GetExitCodeProcess(process_info.hProcess, &mut exit_code).is_ok();
+                let _ = CloseHandle(process_info.hThread);
+                let _ = CloseHandle(process_info.hProcess);
+                code_ready && exit_code == 0
+            };
+
+            succeeded
+        };
+
+    unsafe {
+        if !token.is_invalid() {
+            let _ = CloseHandle(token);
+        }
+        if !raw_token.is_invalid() {
+            let _ = CloseHandle(raw_token);
+        }
+    }
+
+    result
+}
+
+/// トークンの整合性レベル RID を取得する。
+///
+/// 引数:
+/// * `token`: トークンのハンドル
+///
+/// 戻り値:
+/// * `Option<u32>`: 整合性レベル RID
+pub(crate) fn token_integrity_rid(token: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows::Win32::Security::{GetTokenInformation, TokenIntegrityLevel};
+
+    let mut buffer = [0u8; 64];
+    let mut returned = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buffer.as_mut_ptr() as *mut c_void),
+            buffer.len() as u32,
+            &mut returned,
+        )
+    }
+    .ok()?;
+
+    let rid_offset = std::mem::size_of::<usize>() + std::mem::size_of::<u32>() + 8;
+    let rid_bytes: [u8; 4] = buffer.get(rid_offset..rid_offset + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(rid_bytes))
+}
+
+/// トークンの整合性レベルを中へ設定する。
+///
+/// 引数:
+/// * `token`: トークンのハンドル
+///
+/// 戻り値:
+/// * `bool`: 設定できたかどうか
+pub(crate) fn set_token_medium_integrity(token: windows::Win32::Foundation::HANDLE) -> bool {
+    use windows::Win32::Security::{
+        AllocateAndInitializeSid, FreeSid, PSID, SECURITY_MANDATORY_LABEL_AUTHORITY,
+        SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
+    };
+
+    const SE_GROUP_INTEGRITY: u32 = 0x20;
+    const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+
+    let mut sid = PSID::default();
+    if unsafe {
+        AllocateAndInitializeSid(
+            &SECURITY_MANDATORY_LABEL_AUTHORITY,
+            1,
+            SECURITY_MANDATORY_MEDIUM_RID,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut sid,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: sid,
+            Attributes: SE_GROUP_INTEGRITY,
+        },
+    };
+    let ready = unsafe {
+        SetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            &label as *const TOKEN_MANDATORY_LABEL as *const c_void,
+            std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+        )
+    }
+    .is_ok();
+    unsafe {
+        let _ = FreeSid(sid);
+    }
+    ready
+}
+
+/// 標準入出力用の NUL ハンドルを取得する。
+///
+/// 戻り値:
+/// * `Option<HANDLE>`: NUL ハンドル
+pub(crate) fn nul_handle() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Security::{SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::core::{BOOL, w};
+
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut::<SECURITY_DESCRIPTOR>() as *mut c_void,
+        bInheritHandle: BOOL(1),
+    };
+    unsafe {
+        CreateFileW(
+            w!("NUL"),
+            (GENERIC_READ | GENERIC_WRITE).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Some(&attributes),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        .ok()
+    }
+}
+
+/// runas の基本ユーザーレベルで PowerShell ヘルパーを実行する。
+///
+/// 引数:
+/// * `system_root`: Windows フォルダー
+/// * `powershell`: PowerShell のパス
+/// * `fallback_script`: フォールバックIME切替ヘルパーのパス
+/// * `tsf_module`: TSF登録ヘルパーのパス
+///
+/// 戻り値:
+/// * `bool`: ヘルパーが終了コード 0 を返したかどうか
+pub(crate) fn run_fallback_via_runas(
+    system_root: &Path,
+    powershell: &Path,
+    fallback_script: &Path,
+    tsf_module: Option<&Path>,
+) -> bool {
+    let runas = system_root.join("System32").join("runas.exe");
+    if !runas.is_file() {
+        return false;
+    }
+
+    let mut command = Command::new(runas);
+    command
+        .arg("/trustlevel:0")
+        .arg(powershell)
+        .arg("-NoProfile")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(fallback_script);
+    if let Some(tsf_module) = tsf_module {
+        command.arg("-TsfModulePath").arg(tsf_module);
+    }
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// PowerShell の子プロセスの出力をキャプチャする。

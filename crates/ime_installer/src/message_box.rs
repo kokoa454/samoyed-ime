@@ -11,18 +11,35 @@ use windows::core::PCWSTR;
 /// 引数:
 /// * `owner`: 親ウィンドウのハンドル (None の場合は親ウィンドウなし)
 /// * `operation`: 操作の種類 (インストールまたはアンインストール)
-pub(crate) fn show_completion_dialog(owner: Option<HWND>, operation: Operation) {
-    let (title, message) = match operation {
+/// * `details`: スクリプトの出力
+pub(crate) fn show_completion_dialog(owner: Option<HWND>, operation: Operation, details: &str) {
+    let (title, mut message) = match operation {
         Operation::Install => (
             "インストール完了",
-            "Samoyed IMEをインストールしました。\n入力方式の切り替えから選択できます。",
+            "Samoyed IMEをインストールしました。\n入力方式の切り替えから選択できます。".to_string(),
         ),
         Operation::Uninstall => (
             "アンインストール完了",
-            "Samoyed IMEをアンインストールしました。",
+            "Samoyed IMEをアンインストールしました。".to_string(),
         ),
     };
-    show_message_box_with_style(owner, message, title, MB_ICONINFORMATION);
+
+    if operation == Operation::Uninstall {
+        message.push_str(
+            "\n起動中のアプリで Samoyed IME が使われている場合、そのアプリを再起動してください。",
+        );
+    }
+
+    if details.contains("next restart") {
+        message.push_str("\n完全なアンインストールは再起動後に行われます。");
+    }
+    if details.contains("Win+Space") {
+        message.push_str(
+            "\nまだSamoyed IMEで入力が続く場合は Win+Space で入力方式を切り替えてください。",
+        );
+    }
+
+    show_message_box_with_style(owner, &message, title, MB_ICONINFORMATION);
 }
 
 /// メッセージボックスを表示する。

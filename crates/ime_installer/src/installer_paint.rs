@@ -86,7 +86,7 @@ pub(crate) fn paint_window(window: HWND, state: &mut AppState) {
 
     let (status_text, status_color) = match state.active_operation {
         Some(Operation::Install) => ("インストール中", rgb(48, 116, 204)),
-        Some(Operation::Uninstall) => ("アンインストール中", rgb(187, 111, 101)),
+        Some(Operation::Uninstall) => ("アンインストール中", rgb(200, 60, 50)),
         None if state.installed => ("インストール済み", rgb(48, 135, 101)),
         None => ("未インストール", rgb(129, 112, 87)),
     };
@@ -107,9 +107,9 @@ pub(crate) fn paint_window(window: HWND, state: &mut AppState) {
     fill_ellipse(
         hdc,
         RECT {
-            left: client.right - 165,
-            top: 70,
-            right: client.right - 155,
+            left: client.right - 166,
+            top: 68,
+            right: client.right - 154,
             bottom: 80,
         },
         status_color,
@@ -156,7 +156,7 @@ pub(crate) fn paint_window(window: HWND, state: &mut AppState) {
         right_card,
         "アンインストール",
         "このPCの登録と\nインストールファイルを削除します。",
-        rgb(187, 111, 101),
+        rgb(200, 60, 50),
     );
 
     let (message, message_color) = match state.active_operation {
@@ -345,7 +345,7 @@ pub(crate) fn draw_action_button(item: &DRAWITEMSTRUCT, state: &AppState) {
                 rgb(255, 255, 255)
             },
             rgb(222, 216, 211),
-            rgb(145, 83, 75),
+            rgb(200, 60, 50),
         )
     };
     fill_round_rect(item.hDC, item.rcItem, background, border, 6);
@@ -463,7 +463,7 @@ pub(crate) fn draw_progress_bar_to(window: HWND, target: HDC, state: &AppState) 
         let progress_color = if matches!(state.active_operation, Some(Operation::Uninstall))
             || (state.progress_phase == Some(ProgressPhase::Finalizing) && !state.installed)
         {
-            rgb(187, 111, 101)
+            rgb(200, 60, 50)
         } else {
             rgb(48, 116, 204)
         };
