@@ -15,7 +15,7 @@ use windows::core::{BOOL, GUID, Ref, Result as WinResult, implement};
 use crate::edit_session::EditAction;
 use crate::logging::log;
 use crate::text_input_processor::SharedState;
-use ime_core::{InputMode, ModeCommand};
+use ime_core::{InputMode, InputStyle, KanaInput, ModeCommand};
 
 /// キーイベントを受け取るTSF Sink
 #[implement(ITfKeyEventSink)]
@@ -134,6 +134,14 @@ impl KeyEventSink {
                 return route_edit_key(vk, state.is_open, ime_state.has_active_input());
             }
 
+            // かな入力モードでは、Shift+キーでかな文字にマッピングされるもののみ処理
+            if ime_state.get_input_style() == InputStyle::Kana {
+                let scan = ((lparam.0 >> 16) & 0xFF) as u16;
+                if let Some(_) = KanaInput::new().input(scan, true, ime_state.get_kana_layout()) {
+                    return Some(EditAction::InputKanaKey(scan, true));
+                }
+            }
+
             let ch = vk_to_input_char(vk, lparam, modifiers)?;
             return route_shifted_character_input(ch, ime_state);
         }
@@ -148,7 +156,18 @@ impl KeyEventSink {
             return Some(EditAction::InputSpace(modifiers.shift));
         }
 
-        // 文字入力
+        // かな入力モードでは、かな文字にマッピングされるキーのみをかな入力として処理
+        // 編集キー（Backspace等）は通常のルーティングへフォールスルー
+        if ime_state.get_input_style() == InputStyle::Kana {
+            let scan = ((lparam.0 >> 16) & 0xFF) as u16;
+            if let Some(_) =
+                KanaInput::new().input(scan, modifiers.shift, ime_state.get_kana_layout())
+            {
+                return Some(EditAction::InputKanaKey(scan, modifiers.shift));
+            }
+        }
+
+        // 文字入力（ローマ字入力）
         if let Some(ch) = vk_to_input_char(vk, lparam, modifiers) {
             if ime_state.can_input_char(ch) {
                 return Some(route_character_input(
@@ -490,6 +509,8 @@ impl ITfKeyEventSink_Impl for KeyEventSink_Impl {
     /// * `Ok(())`: 成功した場合
     /// * `Err(E_UNEXPECTED)`: 失敗した場合
     fn OnSetFocus(&self, _fforeground: BOOL) -> WinResult<()> {
+        // フォーカス取得時に設定を再読み込み（設定画面での変更を反映）
+        SharedState::reload_settings(&self.state, None);
         Ok(())
     }
 }
@@ -1445,6 +1466,41 @@ mod tests {
 
         let action = sink.get_key_action(VK_SPACE.0, LPARAM(0));
         assert!(matches!(action, Some(EditAction::InputSpace(_))));
+    }
+
+    #[test]
+    fn test_kana_input_backspace_routing() {
+        let mut ime_state = ImeState::new();
+        ime_state.set_input_style(InputStyle::Kana);
+        ime_state.set_input_mode(InputMode::Hiragana);
+
+        // Type 'た' (scan 0x10 = Q)
+        ime_state.input_kana_key(0x10, false);
+        // Type 'い' (scan 0x12 = E)
+        ime_state.input_kana_key(0x12, false);
+        assert_eq!(ime_state.get_display_text(), "たい");
+
+        let shared_state = SharedState {
+            client_id: None,
+            thread_mgr: None,
+            keystroke_mgr: None,
+            ime_state,
+            settings: ime_core::ImeSettings::default(),
+            composition: None,
+            eaten_keys: std::collections::HashSet::new(),
+            is_open: true,
+            lang_bar_item_sinks: Vec::new(),
+            next_lang_bar_sink_cookie: 1,
+            candidate_ui: None,
+            candidate_ui_state: None,
+            candidate_ui_id: None,
+        };
+        let state = std::sync::Arc::new(std::sync::Mutex::new(shared_state));
+        let sink = KeyEventSink::new(state.clone());
+
+        // Backspace should be routed to EditAction::Backspace
+        let action = sink.get_key_action(VK_BACK.0, LPARAM(0));
+        assert!(matches!(action, Some(EditAction::Backspace)));
     }
 
     #[test]

@@ -197,6 +197,7 @@ $tipRegistryPath = "Software\Microsoft\CTF\TIP\$clsid"
 $uninstallRegistryPath = "Software\Microsoft\Windows\CurrentVersion\Uninstall\SamoyedIME"
 $installedDll = Join-Path $installRoot "ime_tsf.dll"
 $installedSettingsApp = Join-Path $installRoot "samoyed-ime-settings.exe"
+$installedInstallerApp = Join-Path $installRoot "samoyed-ime-installer.exe"
 $installedIcon = Join-Path $installRoot "samoyed-ime.ico"
 $installedLogo = Join-Path $installRoot "samoyed-ime.png"
 $installedModule = Join-Path $installRoot "user_tsf.psm1"
@@ -206,6 +207,7 @@ $installMarker = Join-Path $installRoot ".samoyed-ime-install.json"
 $ownedFileNames = @(
     "ime_tsf.dll",
     "samoyed-ime-settings.exe",
+    "samoyed-ime-installer.exe",
     "samoyed-ime.ico",
     "samoyed-ime.png",
     "user_tsf.psm1",
@@ -283,6 +285,10 @@ try {
     $settingsBackup = Copy-ReplacingLockedFile $SettingsAppPath $installedSettingsApp
     if ($settingsBackup) {
         $pendingBackups += @{ Destination = $installedSettingsApp; Backup = $settingsBackup }
+    }
+    $installerBackup = Copy-ReplacingLockedFile $SettingsAppPath $installedInstallerApp
+    if ($installerBackup) {
+        $pendingBackups += @{ Destination = $installedInstallerApp; Backup = $installerBackup }
     }
     $null = Copy-ReplacingLockedFile $iconSource $installedIcon
     $null = Copy-ReplacingLockedFile $logoSource $installedLogo
@@ -378,7 +384,7 @@ catch {
     }
 
     if (-not $rollbackFailed) {
-        foreach ($ownedFile in @($installedDll, $installedSettingsApp, $installedIcon, $installedLogo, $installedModule, $installedUninstaller, $installedFallbackScript, $installMarker)) {
+        foreach ($ownedFile in @($installedDll, $installedSettingsApp, $installedInstallerApp, $installedIcon, $installedLogo, $installedModule, $installedUninstaller, $installedFallbackScript, $installMarker)) {
             if (Test-Path -LiteralPath $ownedFile -PathType Leaf) {
                 try {
                     $null = Remove-OrScheduleFile $ownedFile

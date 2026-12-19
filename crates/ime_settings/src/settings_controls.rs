@@ -175,8 +175,8 @@ pub(crate) fn settings_radio_label(command_id: usize) -> &'static str {
 /// * `&'static str`: 表示名
 pub(crate) fn settings_check_label(command_id: usize) -> &'static str {
     match command_id {
-        SETTINGS_LIVE_CONVERSION_CHECK_ID => "ライブ変換を有効にする（将来実装予定）",
-        SETTINGS_PREDICTION_CHECK_ID => "予測入力を有効にする（将来実装予定）",
+        SETTINGS_LIVE_CONVERSION_CHECK_ID => "ライブ変換を有効にする",
+        SETTINGS_PREDICTION_CHECK_ID => "予測入力を有効にする",
         SETTINGS_LEARNING_CHECK_ID => "学習を有効にする",
         SETTINGS_SUPPRESS_LEARNING_CHECK_ID => "機密入力では学習を抑制する",
         _ => "デバッグログを出力する",
@@ -724,7 +724,7 @@ pub(crate) fn draw_settings_window_content(hdc: HDC, client: RECT, state: &Setti
     if state.selected_tab == 1 {
         draw_text(
             hdc,
-            "ライブ変換・予測入力は将来実装予定です。設定値は保存されますが、まだ動作には影響しません。ユーザー辞書も将来実装予定です。",
+            "ライブ変換・予測入力の設定値は保存されます。ユーザー辞書は将来実装予定です。",
             note_rect,
             rgb(111, 117, 124),
             12,

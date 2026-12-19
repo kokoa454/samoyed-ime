@@ -216,6 +216,7 @@ $pendingFiles = @()
 $ownedFileNames = @(
     "ime_tsf.dll",
     "samoyed-ime-settings.exe",
+    "samoyed-ime-installer.exe",
     "samoyed-ime.ico",
     "samoyed-ime.png",
     "user_tsf.psm1",

@@ -43,6 +43,7 @@ pub enum EditAction {
     MoveCandidatePrevious,            // 前の変換候補へ移動
     MoveCandidateNext,                // 次の変換候補へ移動
     StartTemporaryAscii(char),        // 一時英字入力を開始
+    InputKanaKey(u16, bool),          // かな入力でキーを入力 (scan, is_shift)
     MoveDictionarySegmentPrevious,    // 前の文節へ移動
     MoveDictionarySegmentNext,        // 次の文節へ移動
     ShrinkDictionaryBunsetsu,         // 選択中の文節を縮める
@@ -165,6 +166,26 @@ impl ITfEditSession_Impl for SamoyedIMEEditSession_Impl {
 
                     self.update_state_and_text(ec, |ime_state| {
                         ime_state.start_temporary_ascii_input(*input);
+                    })
+                }
+
+                // かな入力でキーを入力
+                EditAction::InputKanaKey(scan, is_shift) => {
+                    // 辞書候補選択中なら、選択中の候補を先に確定する。
+                    let has_selected_candidate = {
+                        let state = self.state.lock().unwrap();
+
+                        state.ime_state.get_dictionary_candidate_index().is_some()
+                    };
+
+                    if has_selected_candidate {
+                        log("[SamoyedIME] Candidate selected; committing before kana key input");
+
+                        self.commit(ec)?;
+                    }
+
+                    self.update_state_and_text(ec, |ime_state| {
+                        ime_state.input_kana_key(*scan, *is_shift);
                     })
                 }
 

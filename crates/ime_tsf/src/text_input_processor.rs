@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use ime_core::{ImeSettings, ImeState, InputMode, InputStyle};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
@@ -15,7 +15,12 @@ use windows::Win32::UI::TextServices::{
     TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_KATAKANA, TF_CONVERSIONMODE_NATIVE,
     TF_CONVERSIONMODE_ROMAN, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
-use windows::core::{GUID, Interface, Ref, Result as WinResult, implement};
+use windows::core::{GUID, Interface, PCWSTR, Ref, Result as WinResult, implement};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, SetWindowLongPtrW,
+    RegisterClassW, WNDCLASSW, WM_SETTINGCHANGE, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, GWLP_USERDATA,
+};
 
 use crate::LIVE_OBJECT_COUNT;
 use crate::candidate_ui::CandidateUiState;
@@ -65,8 +70,9 @@ fn preload_dictionary_async() {
 /// TSF Text Service本体
 #[implement(ITfTextInputProcessor, ITfDisplayAttributeProvider)]
 pub struct TextService {
-    state: Arc<Mutex<SharedState>>, // TextServiceが共有する状態
+    state: Arc<Mutex<SharedState>>,      // TextServiceが共有する状態
     lang_bar_item: Mutex<Option<ITfLangBarItem>>, // LangBarItemへのポインタ
+    settings_window: Mutex<Option<HWND>>, // 設定変更通知受信用のメッセージオンリーウィンドウ
 }
 
 impl TextService {
@@ -97,6 +103,7 @@ impl TextService {
                 candidate_ui_id: None,
             })),
             lang_bar_item: Mutex::new(None),
+            settings_window: Mutex::new(None),
         }
     }
 }
@@ -135,6 +142,9 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let keystroke_mgr: ITfKeystrokeMgr = thread_mgr.cast()?;
 
         preload_dictionary_async();
+
+        // 設定変更通知受信用のメッセージオンリーウィンドウを作成
+        SharedState::create_settings_window(&self.state, &self.settings_window)?;
 
         // TextServiceの状態を更新
         {
@@ -197,6 +207,9 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         log("[SamoyedIME] TextService::Deactivate");
         candidate_window::shutdown();
         mode_indicator::shutdown();
+
+        // 設定変更通知受信用ウィンドウを破棄
+        SharedState::destroy_settings_window(&self.settings_window);
 
         // LangBarItemをTSFから削除
         let thread_mgr = {
@@ -467,5 +480,141 @@ impl SharedState {
                 log(&format!("[SamoyedIME] OnUpdate failed: {:?}", e));
             }
         }
+    }
+
+    /// 設定ファイルから設定を再読み込みし、入力方式が変更されていれば適用する。
+    ///
+    /// 引数:
+    /// * `state`: TextServiceの共有状態
+    /// * `context`: 現在のContext (EditSession用、Noneの場合はローカル状態のみ更新)
+    pub(crate) fn reload_settings(
+        state: &Arc<Mutex<Self>>,
+        context: Option<&ITfContext>,
+    ) {
+        let new_settings = ImeSettings::load_or_default();
+
+        let (input_style_changed, new_style) = {
+            let mut state = state.lock().unwrap();
+            let old_style = state.settings.input_style;
+            let changed = old_style != new_settings.input_style;
+            let new_style = new_settings.input_style;
+            state.settings = new_settings;
+            if changed {
+                state.ime_state.set_input_style(new_style);
+            }
+            (changed, new_style)
+        };
+
+        if input_style_changed {
+            // EditSession経由でTSFに反映
+            if let Some(ctx) = context {
+                let _ = Self::request_edit_session(
+                    state.clone(),
+                    ctx,
+                    EditAction::SetInputStyle(new_style),
+                );
+            }
+
+            // コンパートメント同期
+            Self::sync_input_mode_compartment(state);
+            Self::notify_lang_bar_update(state);
+
+            log(&format!(
+                "[SamoyedIME] Settings reloaded, input_style={:?}",
+                new_style
+            ));
+        }
+    }
+
+    /// 設定変更通知受信用のメッセージオンリーウィンドウを作成する。
+    ///
+    /// 引数:
+    /// * `state`: 共有状態
+    /// * `window_handle`: ウィンドウハンドルを格納するMutex
+    ///
+    /// 戻り値:
+    /// * `WinResult<()>`: 成功した場合はOk(()), 失敗した場合はErr
+    fn create_settings_window(
+        state: &Arc<Mutex<SharedState>>,
+        window_handle: &Mutex<Option<HWND>>,
+    ) -> WinResult<()> {
+        const CLASS_NAME: &str = "SamoyedIME_SettingsWindow";
+
+        // ウィンドウクラスを登録
+        let class_name_wide: Vec<u16> = CLASS_NAME.encode_utf16().chain(Some(0)).collect();
+        let wc = WNDCLASSW {
+            hInstance: unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?.into() },
+            lpszClassName: PCWSTR(class_name_wide.as_ptr()),
+            lpfnWndProc: Some(Self::settings_window_proc),
+            style: CS_HREDRAW | CS_VREDRAW,
+            ..Default::default()
+        };
+
+        unsafe {
+            RegisterClassW(&wc);
+        }
+
+        // 非表示の通常ウィンドウを作成（HWND_BROADCASTを受信するため）
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0x80), // WS_EX_TOOLWINDOW (タスクバーに出さない)
+                PCWSTR(class_name_wide.as_ptr()),
+                PCWSTR(std::ptr::null()),
+                WINDOW_STYLE(0x80000000), // WS_POPUP
+                -32000, // 画面外
+                -32000, // 画面外
+                0,
+                0,
+                None, // 親ウィンドウなし
+                None,
+                Some(wc.hInstance),
+                Some(std::ptr::null_mut()),
+            )
+        }?;
+
+        // ユーザーデータにSharedStateのArcへのポインタを設定
+        let arc_ptr: *const Arc<Mutex<SharedState>> = &*state;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, arc_ptr as isize);
+        }
+
+        *window_handle.lock().unwrap() = Some(hwnd);
+        log("[SamoyedIME] Settings notification window created");
+        Ok(())
+    }
+
+    /// 設定変更通知受信用ウィンドウを破棄する。
+    ///
+    /// 引数:
+    /// * `window_handle`: ウィンドウハンドルを格納するMutex
+    fn destroy_settings_window(window_handle: &Mutex<Option<HWND>>) {
+        if let Some(hwnd) = window_handle.lock().unwrap().take() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            log("[SamoyedIME] Settings notification window destroyed");
+        }
+    }
+
+    /// 設定変更通知ウィンドウのウィンドウプロシージャ。
+    ///
+    /// WM_SETTINGCHANGE を受信したら設定を再読み込みする。
+    unsafe extern "system" fn settings_window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_SETTINGCHANGE {
+            // ユーザーデータからSharedStateのArcへのポインタを取得
+            let arc_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Arc<Mutex<SharedState>> };
+            if !arc_ptr.is_null() {
+                let state = unsafe { &*arc_ptr };
+                log("[SamoyedIME] WM_SETTINGCHANGE received, reloading settings");
+                // Contextなしで再読み込み（ローカル状態のみ更新、コンパートメント同期も行う）
+                SharedState::reload_settings(state, None);
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 }

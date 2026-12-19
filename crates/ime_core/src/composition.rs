@@ -46,6 +46,37 @@ impl Composition {
         }
     }
 
+    /// 指定位置に文字を挿入する。カーソルが挿入位置以降なら後ろへずれる。
+    ///
+    /// 引数:
+    /// * `index`: 挿入位置（コンテンツ単位）
+    /// * `input`: 挿入する文字
+    pub fn insert_at(&mut self, index: usize, input: char) {
+        let index = index.min(self.content_units.len());
+        self.content_units.insert(index, input);
+        if index <= self.cursor_pos {
+            self.cursor_pos += 1;
+        }
+    }
+
+    /// 指定位置の文字を置き換える。
+    ///
+    /// 引数:
+    /// * `index`: 置き換え位置（コンテンツ単位）
+    /// * `input`: 置き換える文字
+    ///
+    /// 戻り値:
+    /// * `true`: 置き換えた
+    /// * `false`: 位置が範囲外だった
+    pub fn replace_at(&mut self, index: usize, input: char) -> bool {
+        if index < self.content_units.len() {
+            self.content_units[index] = input;
+            true
+        } else {
+            false
+        }
+    }
+
     /// 未確定文字列をクリアする。
     pub fn clear(&mut self) {
         self.content_units.clear();

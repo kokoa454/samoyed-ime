@@ -21,11 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU, ICON_BIG, ICON_SMALL,
     IDC_ARROW, IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MB_ICONWARNING, MB_YESNO,
     MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MEASUREITEM,
-    WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    SendMessageTimeoutW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MEASUREITEM, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG,
 };
 use windows::core::{PCWSTR, Result as WinResult, w};
 
@@ -508,7 +509,7 @@ pub(crate) unsafe fn create_settings_controls(
             parent,
             instance,
             w!("BUTTON"),
-            "ライブ変換を有効にする（将来実装予定）",
+            "ライブ変換を有効にする",
             WS_CHILD
                 | WS_VISIBLE
                 | WS_TABSTOP
@@ -525,7 +526,7 @@ pub(crate) unsafe fn create_settings_controls(
             parent,
             instance,
             w!("BUTTON"),
-            "予測入力を有効にする（将来実装予定）",
+            "予測入力を有効にする",
             WS_CHILD
                 | WS_VISIBLE
                 | WS_TABSTOP
@@ -819,6 +820,19 @@ pub(crate) fn save_settings(window: HWND, state: &mut SettingsState) {
             state.status_message =
                 "保存しました。タスクバーの「あ / A」アイコンからも入力方式を切り替えられます。"
                     .to_string();
+
+            // 設定変更を全プロセスに通知（TSF側で再読み込みさせる）
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    None,
+                );
+            }
         }
         Err(error) => {
             show_message_box(

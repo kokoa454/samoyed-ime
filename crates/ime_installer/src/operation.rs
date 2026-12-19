@@ -215,7 +215,10 @@ pub(crate) fn discover_uninstall_assets() -> Result<(PathBuf, PathBuf, Option<Pa
     let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
+    // OUT_DIR is target/release/build/ime_installer-*/out, check its parent for scripts
+    let out_dir_scripts = executable_dir.join("scripts");
     let mut candidates = vec![
+        out_dir_scripts.clone(),
         executable_dir.join("scripts"),
         executable_dir.clone(),
         repository_root.join("scripts"),
@@ -252,7 +255,13 @@ pub(crate) fn discover_install_assets() -> Result<Invocation, String> {
     let repository_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..");
+    // OUT_DIR scripts (copied by build.rs)
+    let out_dir_scripts = executable_dir.join("scripts");
     let candidates = [
+        (
+            out_dir_scripts.clone(),
+            executable_dir.join("ime_tsf.dll"),
+        ),
         (
             executable_dir.join("scripts"),
             executable_dir.join("ime_tsf.dll"),

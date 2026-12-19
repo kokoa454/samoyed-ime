@@ -1,9 +1,11 @@
 use std::collections::HashSet;
 
 use crate::InputStyle;
+use crate::KanaLayout;
 use crate::composition::Composition;
 use crate::connection_costs::ConnectionCosts;
 use crate::dictionary::Dictionary;
+use crate::kana_input::KanaInput;
 use crate::kanji_converter::{
     BunsetsuRange, ConversionSegment, KanjiCandidate, KanjiConversionResult, KanjiConverter,
 };
@@ -105,12 +107,14 @@ impl DictionaryConversionState {
 pub struct ImeState {
     input_mode: InputMode,                                    // 現在の入力モード
     input_style: InputStyle,                                  // 現在の入力方式
+    kana_layout: KanaLayout,                                  // かな入力のキーボード配列
     conversion_mode: Option<InputMode>, // ファンクションキー等による一時変換モード
     dictionary_reading: Option<String>, // 辞書変換前の読み
     dictionary_candidates: Vec<String>, // 辞書変換候補
     dictionary_candidate_index: usize,  // 現在の候補位置
     composition: Composition,           // 現在の未確定文字列
     romaji_input: RomajiInput,          // ローマ字入力
+    kana_input: KanaInput,              // かな入力
     last_romaji_fallback_undo: Option<RomajiFallbackUndo>, // 無効なローマ字が確定された直前の状態
     temporary_ascii_input: bool,        // 一時英字入力中かどうか
     preserve_composition_text: bool,    // 入力済み文字列を再変換せず表示するか
@@ -124,12 +128,14 @@ impl ImeState {
         Self {
             input_mode: InputMode::Hiragana,
             input_style: InputStyle::Romaji,
+            kana_layout: KanaLayout::Jis,
             conversion_mode: None,
             dictionary_reading: None,
             dictionary_candidates: Vec::new(),
             dictionary_candidate_index: 0,
             composition: Composition::new(),
             romaji_input: RomajiInput::new(),
+            kana_input: KanaInput::new(),
             last_romaji_fallback_undo: None,
             temporary_ascii_input: false,
             preserve_composition_text: false,
@@ -172,7 +178,31 @@ impl ImeState {
     pub fn set_input_style(&mut self, style: InputStyle) {
         self.last_romaji_fallback_undo = None;
         self.resolve_pending_input();
+        // 入力方式が変わるときは未確定入力をクリア
+        if self.input_style != style {
+            self.romaji_input.clear();
+            self.kana_input.clear();
+        }
         self.input_style = style;
+    }
+
+    /// 現在のかな配列を取得する。
+    ///
+    /// 戻り値:
+    /// * `KanaLayout`: 現在のかな配列
+    pub fn get_kana_layout(&self) -> KanaLayout {
+        self.kana_layout
+    }
+
+    /// かな配列を設定する。
+    ///
+    /// 引数:
+    /// * `layout`: 新しいかな配列
+    pub fn set_kana_layout(&mut self, layout: KanaLayout) {
+        if self.kana_layout != layout {
+            self.kana_input.clear();
+            self.kana_layout = layout;
+        }
     }
 
     /// モード切替コマンドを適用する。
@@ -451,6 +481,115 @@ impl ImeState {
         }
 
         converted
+    }
+
+    /// かな入力でキーを入力する（スキャンコードベース）。
+    ///
+    /// 引数:
+    /// * `scan`: スキャンコード
+    /// * `shift`: Shiftキーが押されているかどうか
+    ///
+    /// 戻り値:
+    /// * `Option<String>`: 変換されたかな文字列。かな入力モードでない場合や対応するキーでない場合はNone
+    pub fn input_kana_key(&mut self, scan: u16, shift: bool) -> Option<String> {
+        if self.input_style != InputStyle::Kana {
+            return None;
+        }
+
+        self.last_romaji_fallback_undo = None;
+        self.cancel_dictionary_conversion();
+        self.conversion_mode = None;
+
+        // キーが対応するかなを取得する（バッファは変更しない）
+        let key_kana = KanaInput::new().input(scan, shift, self.kana_layout)?;
+
+        // 半角カタカナは1文字が複数の表示文字になるため、従来の末尾追加にフォールバックする
+        if self.input_mode == InputMode::HalfWidthKatakana {
+            return self.input_kana_key_tail(scan, shift);
+        }
+
+        let is_dakuten = key_kana == "゛";
+        let is_handakuten = key_kana == "゜";
+
+        let cursor = self.composition.get_cursor_pos();
+        let content_len = self.composition.get_content_units_len();
+
+        if (is_dakuten || is_handakuten) && cursor > 0 && content_len > 0 {
+            // カーソル直前の文字に濁点/半濁点を合成する
+            let content = self.composition.get_content_units();
+            let before = content[cursor - 1];
+            let voiced = if is_dakuten {
+                KanaInput::to_dakuten(before)
+            } else {
+                KanaInput::to_handakuten(before)
+            };
+            if let Some(voiced) = voiced {
+                let converted = self.convert_kana(&voiced.to_string());
+                if converted.chars().count() == 1 {
+                    let ch = converted.chars().next().unwrap();
+                    self.composition.replace_at(cursor - 1, ch);
+                    return Some(converted);
+                }
+            }
+            // 合成対象が無い場合はカーソル位置に記号を挿入する
+        }
+
+        // 通常のかな/記号はカーソル位置に挿入する（末尾なら末尾に追加）
+        let index = cursor.min(content_len);
+        let converted = self.convert_kana(&key_kana);
+        for (offset, ch) in converted.chars().enumerate() {
+            self.composition.insert_at(index + offset, ch);
+        }
+
+        Some(converted)
+    }
+
+    /// 半角カタカナモードで、従来の末尾追加方式でかな入力を処理する。
+    ///
+    /// 引数:
+    /// * `scan`: スキャンコード
+    /// * `shift`: Shiftキーが押されているかどうか
+    ///
+    /// 戻り値:
+    /// * `Option<String>`: 変換されたかな文字列
+    fn input_kana_key_tail(&mut self, scan: u16, shift: bool) -> Option<String> {
+        let kana = self.kana_input.input(scan, shift, self.kana_layout)?;
+        let composed = self.kana_input.last_was_composition();
+        let converted = self.convert_kana(&kana);
+
+        // 濁点/半濁点の合成時は、末尾の直前のかなを置き換える
+        if composed
+            && self.composition.get_cursor_pos() == self.composition.get_content_units_len()
+            && self.composition.get_content_units_len() > 0
+        {
+            self.composition.backspace();
+        }
+
+        for ch in converted.chars() {
+            self.composition.insert(ch);
+        }
+
+        Some(converted)
+    }
+
+    /// 入力モードに応じてかなを変換する。
+    ///
+    /// 引数:
+    /// * `kana`: 変換するかな文字列
+    ///
+    /// 戻り値:
+    /// * `String`: 入力モードに合った文字列
+    fn convert_kana(&self, kana: &str) -> String {
+        match self.input_mode {
+            InputMode::Hiragana => kana.to_string(),
+            InputMode::FullWidthKatakana => {
+                crate::mode_converter::hiragana_to_full_width_katakana(kana)
+            }
+            InputMode::HalfWidthKatakana => {
+                crate::mode_converter::hiragana_to_half_width_katakana(kana)
+            }
+            InputMode::FullWidthAlphanumeric | InputMode::HalfWidthAlphanumeric => kana.to_string(),
+        }
     }
 
     /// 現在の表示文字列を取得する。
@@ -4248,5 +4387,47 @@ mod tests {
             segments.iter().position(|(_, _, selected)| *selected),
             Some(1)
         );
+    }
+
+    #[test]
+    fn test_kana_input_backspace() {
+        let mut state = ImeState::new();
+        state.set_input_style(InputStyle::Kana);
+        state.set_input_mode(InputMode::Hiragana);
+
+        // Type 'た' (scan 0x10 = Q)
+        state.input_kana_key(0x10, false);
+        assert_eq!(state.get_display_text(), "た");
+
+        // Type 'い' (scan 0x12 = E)
+        state.input_kana_key(0x12, false);
+        assert_eq!(state.get_display_text(), "たい");
+
+        // Backspace should delete 'い'
+        state.backspace();
+        assert_eq!(state.get_display_text(), "た");
+
+        // Backspace should delete 'た'
+        state.backspace();
+        assert_eq!(state.get_display_text(), "");
+    }
+
+    #[test]
+    fn test_kana_input_backspace_katakana() {
+        let mut state = ImeState::new();
+        state.set_input_style(InputStyle::Kana);
+        state.set_input_mode(InputMode::FullWidthKatakana);
+
+        // Type 'タ' (scan 0x10 = Q)
+        state.input_kana_key(0x10, false);
+        assert_eq!(state.get_display_text(), "タ");
+
+        // Type 'イ' (scan 0x12 = E)
+        state.input_kana_key(0x12, false);
+        assert_eq!(state.get_display_text(), "タイ");
+
+        // Backspace should delete 'イ'
+        state.backspace();
+        assert_eq!(state.get_display_text(), "タ");
     }
 }
