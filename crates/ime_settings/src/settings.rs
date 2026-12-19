@@ -18,15 +18,15 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, 
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MB_ICONWARNING, MB_YESNO,
-    MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW,
-    SendMessageTimeoutW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowTextW,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MEASUREITEM, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG,
+    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, HMENU, HWND_BROADCAST, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IsDialogMessageW, KillTimer, LWA_ALPHA, LoadCursorW, MB_ICONWARNING,
+    MB_YESNO, MessageBoxW, PostQuitMessage, RegisterClassW, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SendMessageTimeoutW, SendMessageW, SetLayeredWindowAttributes, SetTimer,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MEASUREITEM, WM_NCCREATE, WM_PAINT, WM_SETFONT, WM_SETICON,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, Result as WinResult, w};
 

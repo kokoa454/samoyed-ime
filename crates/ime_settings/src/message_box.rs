@@ -1,7 +1,5 @@
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, MessageBoxW,
-};
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, MessageBoxW};
 use windows::core::PCWSTR;
 
 /// メッセージボックスを表示する。

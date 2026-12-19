@@ -258,10 +258,7 @@ pub(crate) fn discover_install_assets() -> Result<Invocation, String> {
     // OUT_DIR scripts (copied by build.rs)
     let out_dir_scripts = executable_dir.join("scripts");
     let candidates = [
-        (
-            out_dir_scripts.clone(),
-            executable_dir.join("ime_tsf.dll"),
-        ),
+        (out_dir_scripts.clone(), executable_dir.join("ime_tsf.dll")),
         (
             executable_dir.join("scripts"),
             executable_dir.join("ime_tsf.dll"),

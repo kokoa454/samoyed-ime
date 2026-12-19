@@ -15,12 +15,12 @@ use windows::Win32::UI::TextServices::{
     TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_KATAKANA, TF_CONVERSIONMODE_NATIVE,
     TF_CONVERSIONMODE_ROMAN, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE,
 };
-use windows::core::{GUID, Interface, PCWSTR, Ref, Result as WinResult, implement};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, SetWindowLongPtrW,
-    RegisterClassW, WNDCLASSW, WM_SETTINGCHANGE, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, GWLP_USERDATA,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
+    GetWindowLongPtrW, RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_SETTINGCHANGE, WNDCLASSW,
 };
+use windows::core::{GUID, Interface, PCWSTR, Ref, Result as WinResult, implement};
 
 use crate::LIVE_OBJECT_COUNT;
 use crate::candidate_ui::CandidateUiState;
@@ -70,7 +70,7 @@ fn preload_dictionary_async() {
 /// TSF Text Service本体
 #[implement(ITfTextInputProcessor, ITfDisplayAttributeProvider)]
 pub struct TextService {
-    state: Arc<Mutex<SharedState>>,      // TextServiceが共有する状態
+    state: Arc<Mutex<SharedState>>, // TextServiceが共有する状態
     lang_bar_item: Mutex<Option<ITfLangBarItem>>, // LangBarItemへのポインタ
     settings_window: Mutex<Option<HWND>>, // 設定変更通知受信用のメッセージオンリーウィンドウ
 }
@@ -487,10 +487,7 @@ impl SharedState {
     /// 引数:
     /// * `state`: TextServiceの共有状態
     /// * `context`: 現在のContext (EditSession用、Noneの場合はローカル状態のみ更新)
-    pub(crate) fn reload_settings(
-        state: &Arc<Mutex<Self>>,
-        context: Option<&ITfContext>,
-    ) {
+    pub(crate) fn reload_settings(state: &Arc<Mutex<Self>>, context: Option<&ITfContext>) {
         let new_settings = ImeSettings::load_or_default();
 
         let (input_style_changed, new_style) = {
@@ -543,7 +540,9 @@ impl SharedState {
         // ウィンドウクラスを登録
         let class_name_wide: Vec<u16> = CLASS_NAME.encode_utf16().chain(Some(0)).collect();
         let wc = WNDCLASSW {
-            hInstance: unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?.into() },
+            hInstance: unsafe {
+                windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?.into()
+            },
             lpszClassName: PCWSTR(class_name_wide.as_ptr()),
             lpfnWndProc: Some(Self::settings_window_proc),
             style: CS_HREDRAW | CS_VREDRAW,
@@ -561,8 +560,8 @@ impl SharedState {
                 PCWSTR(class_name_wide.as_ptr()),
                 PCWSTR(std::ptr::null()),
                 WINDOW_STYLE(0x80000000), // WS_POPUP
-                -32000, // 画面外
-                -32000, // 画面外
+                -32000,                   // 画面外
+                -32000,                   // 画面外
                 0,
                 0,
                 None, // 親ウィンドウなし
@@ -607,7 +606,8 @@ impl SharedState {
     ) -> LRESULT {
         if msg == WM_SETTINGCHANGE {
             // ユーザーデータからSharedStateのArcへのポインタを取得
-            let arc_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Arc<Mutex<SharedState>> };
+            let arc_ptr =
+                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Arc<Mutex<SharedState>> };
             if !arc_ptr.is_null() {
                 let state = unsafe { &*arc_ptr };
                 log("[SamoyedIME] WM_SETTINGCHANGE received, reloading settings");
